@@ -13,6 +13,7 @@ Run from the project root with:  python app/main.py
 """
 
 import os
+import json
 import sys
 import queue
 import threading
@@ -110,6 +111,28 @@ def parse_blocks(text):
     return blocks
 
 
+SETTINGS_FILE = Path(ROOT) / "settings.json"
+
+
+def load_settings():
+    """Return saved field values; a missing or corrupt file yields {}."""
+    try:
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_settings(values):
+    """Best-effort persistence of field values to settings.json."""
+    try:
+        SETTINGS_FILE.write_text(
+            json.dumps(values, indent=2), encoding="utf-8"
+        )
+    except OSError:
+        pass
+
+
 # --------------------------------------------------------------------------- #
 # Application
 # --------------------------------------------------------------------------- #
@@ -122,6 +145,8 @@ class App:
 
         self.q = queue.Queue()
         self._build_ui()
+        self._restore_upload_fields()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         root.after(100, self._poll)
 
     # ------------------------------ UI ------------------------------------ #
@@ -185,6 +210,28 @@ class App:
         p = filedialog.askdirectory(title=title, parent=self.root)
         if p:
             var.set(p)
+
+    # ------------------- Settings persistence ----------------------- #
+    def _upload_field_values(self):
+        return {
+            "up_auth": self.up_auth.get(),
+            "up_course": self.up_course.get(),
+            "up_assign": self.up_assign.get(),
+        }
+
+    def _restore_upload_fields(self):
+        saved = load_settings()
+        for key in self._upload_field_values():
+            saved_value = saved.get(key)
+            if isinstance(saved_value, str) and saved_value:
+                getattr(self, key).set(saved_value)
+
+    def _save_upload_fields(self):
+        save_settings(self._upload_field_values())
+
+    def _on_close(self):
+        self._save_upload_fields()
+        self.root.destroy()
 
     # --------------------------- Tab builders --------------------------- #
     def _tab_upload(self):
@@ -620,6 +667,7 @@ class App:
             for p in self.up_paths.get("1.0", "end").splitlines()
             if p.strip()
         ]
+        self._save_upload_fields()
 
         def job():
             course = QuercusCourse(self.up_course.get(), self.up_auth.get())
