@@ -1,0 +1,9 @@
+# Praxis Toolbox - Python dependencies
+pandas
+openpyxl
+requests
+pypdf
+PyYAML
+ortools
+# Build-time only (for the portable executable):
+#   pyinstaller

@@ -1,0 +1,108 @@
+{
+  "input_excel": "/Users/rogercarrick/Library/Mobile Documents/com~apple~CloudDocs/ESC102 2026/Teaming/Team Tool/V2/students.xlsx",
+  "sheet_name": "Sheet1",
+  "output_excel": "team_assignments.xlsx",
+
+  "id_col": "UTORid",
+  "fallback_id_col": "Email Address",
+  "name_cols_priority": ["Preferred Name", "Given Name"],
+
+  "block_cols": ["SOLVER_BLOCK"],
+  "block_definition": {
+    "type": "explicit_tutorial_sets",
+    "tutorial_col": "Tutorial",
+    "blocks": {
+      "BLOCK_A": ["TUT0101", "TUT0102", "TUT0103"],
+      "BLOCK_B": ["TUT0104", "TUT0105", "TUT0106"],
+      "BLOCK_C": ["TUT0107", "TUT0108", "TUT0109"],
+      "BLOCK_D": ["TUT0110", "TUT0111", "TUT0112"]
+    }
+  },
+
+  "solver_max_time_seconds": 120,
+  "solver_num_workers": 8,
+
+  "constraints": {
+    "team_sizes_allowed": [4, 5],
+
+    "no_repeat_teammates": {
+      "enabled": true,
+      "prev_team_col": "Team"
+    },
+"commute_support_for_long_commuters": {
+  "enabled": true,
+  "commute_col": "Commute",
+  "long_values": ["60-90min", ">90min"],
+  "support_values": ["30-60min", "60-90min", ">90min"]
+},
+
+    "gender_constraint": {
+      "enabled": true,
+      "gender_col": "Gender",
+      "female_values": ["F", "Female", "Woman", "Non-binary"],
+      "rule": "not_exactly_one_female"
+    },
+"no_single_off_campus_member": {
+  "enabled": true,
+  "on_campus_col": "On Campus"
+},
+
+    "band_pairing_rule": {
+      "enabled": true,
+      "band_col": "BAND",
+      "low_values": [0, 1],
+      "required_value_for_others": 3
+    }
+  },
+
+  "objectives": {
+    "on_campus_residence_match": {
+      "enabled": true,
+      "on_campus_col": "On Campus",
+      "residence_col": "Residence",
+      "weight": 6
+    },
+
+    "off_campus_commute_match": {
+      "enabled": true,
+      "on_campus_col": "On Campus",
+      "commute_col": "Commute",
+      "categories": ["0-30min", "30-60min", "60-90min", ">90min"],
+      "weight": 8
+    },
+"band1_mandarin_comfortable_pair": {
+  "enabled": true,
+  "band_col": "BAND",
+  "band1_value": 1,
+  "mandarin_col": "Mandarin",
+  "comfortable_value": "comfortable",
+  "weight": 8
+},
+
+    "p1_grade_spread": {
+      "enabled": true,
+      "grade_col": "P1 Grade",
+      "bucket_edges": [0, 60, 70, 80, 90, 101],
+      "bucket_labels": ["<60", "60-69", "70-79", "80-89", "90-100"],
+      "weight": 6,
+      "output_bucket_col": "P1_Grade_Bucket"
+    },
+
+    "categorical_spread": [
+      { "col": "HPILSA", "weight": 4 },
+      { "col": "BB", "weight": 4 },
+
+      { "col": "Pronouns", "weight": 1 }
+    ],
+
+    "binary_balance": [
+      { "col": "On Campus", "weight": 1 }
+    ]
+  },
+
+  "exceptions": {
+    "enabled": true,
+    "csv_path": "exceptions.csv",
+    "prefer_pair_default_weight": 3
+  }
+}

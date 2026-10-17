@@ -1,0 +1,18 @@
+{
+  "input_path": "/Users/rogercarrick/Downloads/Rubrics",
+  "output_excel": "/Users/rogercarrick/Downloads/Rubrics/extracted_form_data.xlsx",
+  "include_all_fields": true,
+  "fields_to_extract": [
+    "FirstName",
+    "LastName",
+    "Email",
+    {
+      "pdf_name": "PhoneNumber",
+      "column_name": "Phone"
+    },
+    {
+      "pdf_name": "StudentID",
+      "column_name": "ID"
+    }
+  ]
+}

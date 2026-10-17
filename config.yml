@@ -1,0 +1,23 @@
+api:
+  # Your Canvas API key, from https://canvas.instructure.com/doc/api/file.oauth.html#manual-token-generation. See README for more
+  auth_key: "YOUR_QUERCUS_API_TOKEN" 
+  course_id: 420731 # Quercus course id, obtained from https://q.utoronto.ca/courses/[>= 6-digit number]
+  students:
+    output_dir: "/Users/rogercarrick/Library/Mobile Documents/com~apple~CloudDocs/ESC101 2025/Assignments Praxis 1 2025/04 Process Analysis/cheesegrader-master/" # The folder you want to output the list to
+  upload:
+    assignment_id: 1655459                          # The assigment id, obtained from: https://q.utoronto.ca/courses/[course_id]/assignments/[>= 6-digit number]
+    grade_filepath: "/Users/rogercarrick/Downloads/Rubrics/upload.csv"            # Absolute path to grade file. The README has more details on how to format this file
+    files_only: False                                # True you only want to upload a file (no grades)
+    additional_upload_paths: ["/Users/rogercarrick/Downloads/Rubrics"]  # A list of folders containing other files you want to upload (e.g. rubrics). See README for more. 
+file_utils:
+  student_list: "/Users/rogercarrick/Library/Mobile Documents/com~apple~CloudDocs/ESC101 2025/Assignments Praxis 1 2025/04 Process Analysis/cheesegrader-master/411081_stusdent_list.csv" # Absolute path to student list.
+  copying:
+    input_filepath: "/Users/rogercarrick/Library/Mobile Documents/com~apple~CloudDocs/ESC101 2024/Assignments Praxis 1 2024/03 Process Analysis/cheesegrader-master/process analysis rubric.pdf"  # Absolute path to input file.
+    output_dir: "/Users/rogercarrick/Library/Mobile Documents/com~apple~CloudDocs/ESC101 2024/Assignments Praxis 1 2024/03 Process Analysis/cheesegrader-master/rubrics/"                  # Absolute path to output folder
+    name_cols: [6,5,0]                         # Columns in student list to use for filenames. E.g [0,1]
+  sorting:
+    input_dir: "/path/"     # Path to the directory containing files to sort
+    sort_cols: []           # Columns in student list to use when sorting files. E.g. [0]
+    output_dir: "/path/"    # Path to the parent directory in which your want to store sorted files/folders
+    move: True              # True if you want to move the files, False if you want to copy them
+    id_col: 0               # Column in student list used to identify files (filename should contain this info and it should be unique)

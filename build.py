@@ -1,0 +1,45 @@
+"""Build a standalone, portable executable of Praxis Toolbox with PyInstaller.
+
+Usage:
+    pip install pyinstaller
+    python build.py
+
+The build output is placed in ./dist/PraxisToolbox/
+Run the produced executable:  dist/PraxisToolbox/PraxisToolbox.exe
+"""
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def main() -> None:
+    entry = os.path.join(HERE, "app", "main.py")
+    cmd = [
+        sys.executable, "-m", "PyInstaller",
+        "--noconfirm", "--clean",
+        "--windowed",  # GUI app: no console window
+        "--name", "PraxisToolbox",
+        "--distpath", os.path.join(HERE, "dist"),
+        "--workpath", os.path.join(HERE, "build"),
+        "--specpath", os.path.join(HERE, "build"),
+        "--paths", HERE,
+        # Bundle our local packages explicitly
+        "--hidden-import", "src",
+        "--hidden-import", "src.quercus_course",
+        "--hidden-import", "src.quercus_assignment",
+        "--hidden-import", "src.file_utils",
+        "--hidden-import", "core",
+        "--hidden-import", "core.pdf_extractor",
+        "--hidden-import", "core.pdf_filler",
+        "--hidden-import", "core.team_builder",
+        entry,
+    ]
+    print("Running:", " ".join(cmd))
+    subprocess.check_call(cmd)
+    print("\nDone. Look for the executable in:", os.path.join(HERE, "dist"))
+
+
+if __name__ == "__main__":
+    main()
