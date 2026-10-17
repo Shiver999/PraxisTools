@@ -194,7 +194,6 @@ class App:
         self.up_assign = tk.StringVar()
         self.up_grade = tk.StringVar()
         self.up_files_only = tk.BooleanVar(value=True)
-        self.up_paths = tk.StringVar()
 
         self._field(tab, 0, "Auth key", self.up_auth, show="*")
         self._field(tab, 1, "Course ID", self.up_course)
@@ -207,9 +206,8 @@ class App:
         ttk.Label(tab, text="Additional upload paths (one per line):").grid(
             row=5, column=0, sticky="w", pady=(10, 0)
         )
-        tk.Text(tab, width=62, height=4, textvariable=self.up_paths).grid(
-            row=6, column=0, columnspan=3, sticky="we", pady=(0, 4)
-        )
+        self.up_paths = tk.Text(tab, width=62, height=4)
+        self.up_paths.grid(row=6, column=0, columnspan=3, sticky="we", pady=(0, 4))
         self._run_button(tab, self._do_upload)
         return tab
 
@@ -346,14 +344,6 @@ class App:
         self.tm_fallback_id = tk.StringVar(value="Email Address")
         self.tm_namecols = tk.StringVar(value="Preferred Name, Given Name")
         self.tm_tutorial_col = tk.StringVar(value="Tutorial")
-        self.tm_blocks = tk.Text(inner, width=62, height=4)
-        self.tm_blocks.insert(
-            "1.0",
-            "BLOCK_A: TUT0101, TUT0102, TUT0103\n"
-            "BLOCK_B: TUT0104, TUT0105, TUT0106\n"
-            "BLOCK_C: TUT0107, TUT0108, TUT0109\n"
-            "BLOCK_D: TUT0110, TUT0111, TUT0112",
-        )
         self.tm_maxtime = tk.StringVar(value="120")
         self.tm_workers = tk.StringVar(value="8")
         self.tm_sizes = tk.StringVar(value="4, 5")
@@ -393,10 +383,6 @@ class App:
         self.tm_p1_labels = tk.StringVar(value="<60, 60-69, 70-79, 80-89, 90-100")
         self.tm_p1_w = tk.StringVar(value="6")
         self.tm_p1_out = tk.StringVar(value="P1_Grade_Bucket")
-        self.tm_cat = tk.Text(inner, width=62, height=3)
-        self.tm_cat.insert("1.0", "HPILSA, 4\nBB, 4\nPronouns, 1")
-        self.tm_bin = tk.Text(inner, width=62, height=2)
-        self.tm_bin.insert("1.0", "On Campus, 1")
         self.tm_ex = tk.BooleanVar(value=True)
         self.tm_ex_path = tk.StringVar()
         self.tm_ex_w = tk.StringVar(value="3")
@@ -420,6 +406,14 @@ class App:
 
         sec = self._section(inner, "Blocks (one per line: NAME: tut1, tut2)")
         self._field(sec, 0, "Tutorial column", self.tm_tutorial_col)
+        self.tm_blocks = tk.Text(sec, width=62, height=4)
+        self.tm_blocks.insert(
+            "1.0",
+            "BLOCK_A: TUT0101, TUT0102, TUT0103\n"
+            "BLOCK_B: TUT0104, TUT0105, TUT0106\n"
+            "BLOCK_C: TUT0107, TUT0108, TUT0109\n"
+            "BLOCK_D: TUT0110, TUT0111, TUT0112",
+        )
         self.tm_blocks.grid(row=1, column=0, columnspan=3, sticky="we", pady=4)
 
         sec = self._section(inner, "Solver")
@@ -469,10 +463,14 @@ class App:
         ttk.Label(sec, text="Categorical spread (one 'column, weight' per line):").grid(
             row=17, column=0, columnspan=3, sticky="w", pady=(10, 0)
         )
+        self.tm_cat = tk.Text(sec, width=62, height=3)
+        self.tm_cat.insert("1.0", "HPILSA, 4\nBB, 4\nPronouns, 1")
         self.tm_cat.grid(row=18, column=0, columnspan=3, sticky="we", pady=(0, 4))
         ttk.Label(sec, text="Binary balance (one 'column, weight' per line):").grid(
             row=19, column=0, columnspan=3, sticky="w", pady=(4, 0)
         )
+        self.tm_bin = tk.Text(sec, width=62, height=2)
+        self.tm_bin.insert("1.0", "On Campus, 1")
         self.tm_bin.grid(row=20, column=0, columnspan=3, sticky="we", pady=(0, 4))
 
         sec = self._section(inner, "Exceptions")

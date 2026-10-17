@@ -7,3 +7,8 @@ build/
 *.egg-info/
 team_assignments_verify.xlsx
 *.xlsx
+settings.json
+Pdf Data Extractor/
+Praxis Team Builder/
+Prefill Rubric Tool/
+Upload Script/
