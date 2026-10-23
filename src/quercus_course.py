@@ -1,149 +1,123 @@
-import pathlib
-from glob import glob
+"""Course roster export and preview/confirm/execute grade uploads."""
 
-from click import prompt
-import requests as r
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
 import pandas as pd
 
+from .quercus_api import get_pages, request
 from .quercus_assignment import QuercusAssignment
 
 
-class QuercusCourse(object):
-    """A course object for interacting with Quercus through Canvas APIs
+@dataclass
+class UploadPlan:
+    assignment: QuercusAssignment
+    course_title: str
+    students: list
+    files_only: bool
 
-    This class provides methods for accessing course details, student lists, and student submissions for courses at UofT, and provides methods for uploading grades/rubrics.
+    def summary(self):
+        return (f"Course: {self.course_title} ({self.assignment.course_id})\n"
+                f"Assignment: {self.assignment.get_assignment_title()} ({self.assignment.assignment_id})\n"
+                f"Students: {len(self.students)}\n"
+                f"Grades to change: {0 if self.files_only else len(self.students)}\n"
+                f"PDF attachments: {sum(len(s['files']) for s in self.students)}\n\n"
+                "Existing grades may be replaced. Re-running adds duplicate comments.\n"
+                "Proceed with these changes?")
 
-    Most of this code has been adapted from # TODO I forgot where I got it lol
 
-    Attributes:
-        auth_key (str): The authentication token for Canvas APIs. See ReadMe for more details.
-        course_id (str): The course number on Quercus
-        endpoints (dict): A collection of API endpoint URLs related to the course.
-        course (dict): The course information fetched from the API.
-        students (dict): A dictionary of records for students enrolled in the course
-        assignment (QuercusAssignment, optional): An assignment object used for uploading and downloading grades
-
-    Methods:
-        _get_course(): Fetches course information from the Quercus API.
-        _get_assignment(): Fetches assignment information from the Quercus API.
-        generate_student_dataframe():
-
-    """
-
-    def __init__(self, course_id, auth_key) -> None:
+class QuercusCourse:
+    def __init__(self, course_id, auth_key):
+        self.course_id = str(course_id).strip()
+        if not self.course_id.isdecimal() or not str(auth_key).strip():
+            raise ValueError("Provide a numeric course ID and an API token.")
         self.token = auth_key
         self.auth_key = {"Authorization": f"Bearer {auth_key}"}
-        self.course_id = course_id
+        base = f"https://q.utoronto.ca/api/v1/courses/{self.course_id}"
+        self.endpoints = {"course": base, "students": base + "/students"}
+        self.course_info = request("GET", base, headers=self.auth_key).json()
+        self.students = get_pages(self.endpoints["students"], self.auth_key)
 
-        self.endpoints = {
-            "course": f"https://q.utoronto.ca/api/v1/courses/{course_id}/",
-            "students": f"https://q.utoronto.ca/api/v1/courses/{course_id}/students",
-        }
+    def generate_student_dataframe(self, log=print):
+        columns = ["sis_user_id", "id", "integration_id", "name", "sortable_name"]
+        raw = pd.DataFrame.from_records(self.students)
+        cleaned = raw.reindex(columns=columns).drop_duplicates(subset=["id"]).copy()
+        names = cleaned["sortable_name"].fillna("").astype(str).str.partition(",")
+        cleaned["lname"] = names[0].str.strip()
+        cleaned["fname"] = names[2].str.strip()
+        log(f"Student roster: {len(cleaned)} students; {len(raw) - len(cleaned)} duplicates removed.")
+        return cleaned
 
-        self.course_info = self._get_course()
-        self.students = self._get_student_list()
+    def prepare_upload(self, assignment_id, grade_file_path, files_only, file_paths=None):
+        """Read and validate the entire batch without changing Quercus."""
+        if not str(assignment_id).strip().isdecimal():
+            raise ValueError("Provide a numeric assignment ID.")
+        grades = pd.read_csv(grade_file_path, dtype=str, keep_default_na=False)
+        required = {"id"} if files_only else {"id", "grade"}
+        if not required.issubset(grades.columns) or grades.empty:
+            raise ValueError(f"Grade CSV must contain rows and columns: {sorted(required)}")
+        grades["id"] = grades["id"].str.strip()
+        if grades["id"].eq("").any() or grades["id"].str.casefold().duplicated().any():
+            raise ValueError("Grade CSV contains blank or duplicate IDs.")
+        paths = list(file_paths or [])
+        if files_only and not paths:
+            raise ValueError("Files-only upload requires at least one PDF folder.")
+        if not files_only:
+            values = pd.to_numeric(grades["grade"], errors="coerce")
+            if any(not math.isfinite(v) or v < 0 for v in values):
+                raise ValueError("Grades must be finite, non-negative numbers.")
+            grades["grade"] = values
+        assignment = QuercusAssignment(self.course_id, str(assignment_id).strip(), self.token)
+        roster = {str(s["sis_user_id"]) for s in self.students if s.get("sis_user_id")}
+        planned = []
+        seen = set()
+        for row in grades.to_dict("records"):
+            members = assignment.group_data_parser(row) if assignment.is_group() else [row]
+            for student in members:
+                identifier = str(student["id"])
+                if identifier not in roster:
+                    raise ValueError(f"SIS user ID {identifier!r} is not in the course roster.")
+                if identifier.casefold() in seen:
+                    raise ValueError(f"Student occurs more than once in the upload: {identifier}")
+                seen.add(identifier.casefold())
+                files = assignment.find_files(identifier, paths, student.get("group_id"))
+                planned.append({"id": identifier, "grade": student.get("grade"), "files": files})
+        return UploadPlan(assignment, self.get_course_title(), planned, files_only)
 
-    def _get_course(self):
-        # based on this post: https://canvas.instructure.com/doc/api/assignments.html#method.assignments_api.show
-        url = self.endpoints["course"]
-        response = r.get(url, headers=self.auth_key)
+    @staticmethod
+    def execute_upload(plan, *, confirmed=False, log=print):
+        if not confirmed:
+            raise ValueError("Upload must be explicitly confirmed after preview.")
+        results = []
+        for student in plan.students:
+            result = {"id": student["id"], "grade": "skipped", "files_uploaded": 0, "error": ""}
+            try:
+                if not plan.files_only:
+                    result["grade"] = "unconfirmed"
+                    plan.assignment.post_grade(student["id"], student["grade"])
+                    result["grade"] = "posted"
+                for path in student["files"]:
+                    plan.assignment.upload_file(student["id"], path)
+                    result["files_uploaded"] += 1
+            except Exception as exc:
+                # A timeout can occur after a server write: do not retry automatically.
+                result["error"] = f"{type(exc).__name__}: {exc}"
+            results.append(result)
+            log(f"{result['id']}: grade={result['grade']}, PDFs={result['files_uploaded']}, "
+                f"{'ERROR: ' + result['error'] if result['error'] else 'OK'}")
+        failed = sum(bool(r["error"]) for r in results)
+        log(f"Upload finished: {len(results) - failed} succeeded, {failed} failed. "
+            "Check Quercus before retrying failures; a timed-out write may have succeeded.")
+        return results
 
-        return response.json()
+    def upload_grades(self, assignment_id, grade_file_path, files_only, file_paths=None,
+                      *, confirm=None, log=print):
+        plan = self.prepare_upload(assignment_id, Path(grade_file_path), files_only, file_paths)
+        if confirm is None or not confirm(plan.summary()):
+            log("Upload cancelled; no changes made.")
+            return []
+        return self.execute_upload(plan, confirmed=True, log=log)
 
-    def _get_student_list(self):
-        url = self.endpoints["students"]
-        response = r.get(url, headers=self.auth_key)
-
-        return response.json()
-
-    def generate_student_dataframe(self):
-        """Generates a dataframe of student information for the course
-
-        Returns:
-            pd.DataFrame: A dataframe with the following columns
-                - sis_user_id: The student's unique identifier on Quercus
-                - id: The student's UTORid.
-                - integration_id: The ID used for integrations (usually the same as UTORid)
-                - name: The full name of the student (First Middle Last)
-                - sortable_name: A format of the name suitable for sorting (Last, First Middle)
-        """
-        raw_df = pd.DataFrame.from_records(self.students)
-        cleaned_df = raw_df.drop_duplicates()
-        cleaned_df = cleaned_df.loc[
-            :,
-            [
-                "sis_user_id",
-                "id",
-                "integration_id",
-                "name",
-                "sortable_name",
-            ],
-        ]
-
-        cleaned_df["fname"] = cleaned_df["sortable_name"].apply(
-            lambda s: s.split(", ")[1]
-        )
-        cleaned_df["lname"] = cleaned_df["sortable_name"].apply(
-            lambda s: s.split(", ")[0]
-        )
-
-        print(
-            f"Generated student dataframe and dropped {len(raw_df) - len(cleaned_df)} duplicate records"
-        )
-
-        return cleaned_df
-
-    # TODO handle when assignment is not found in course
-    def upload_grades(
-        self,
-        assignment_id: int,
-        grade_file_path: pathlib.Path,
-        files_only: bool,
-        file_paths=[],
-    ):
-        """# TODO"""
-        assignment = QuercusAssignment(self.course_id, assignment_id, self.token)
-
-        print(
-            f"This will add grades and upload grades for {assignment.get_assignment_title()} in {self.get_course_title()}\n"
-        )
-
-        if "Y" == prompt(
-            "Are you sure you want to proceed? (Y/N)", default="N", show_default=True
-        ):
-            # Get grading file
-            grades_df = pd.read_csv(grade_file_path)
-
-            missing_files = []
-            for row in grades_df.iterrows():
-                print(f'{row[1]["id"]} \t {row[1]["grade"]}')
-                data = []
-
-                if assignment.is_group():
-                    data = assignment.group_data_parser(row[1])
-                else:
-                    data.append(row[1])
-
-                for student in data:
-                    id = student["id"]
-                    grade = student["grade"]
-
-                    # post grade
-                    if not files_only:
-                        assignment.post_grade(id, grade)
-
-                    # upload files
-                    if file_paths:
-                        status, name, folder = (
-                            assignment.upload(id, file_paths, student["group_id"])
-                            if assignment.is_group()
-                            else assignment.upload(id, file_paths)
-                        )
-                        if status == 0:
-                            missing_files.append([name, folder])
-        for missing in missing_files:
-            print(missing)
-
-    # Get the course title based on the course id
     def get_course_title(self):
         return self.course_info["name"]

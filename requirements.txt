@@ -1,9 +1,11 @@
 # Praxis Toolbox - Python dependencies
-pandas
-openpyxl
-requests
-pypdf
-PyYAML
-ortools
+pandas==3.0.6
+openpyxl==3.1.5
+requests==2.34.2
+pypdf==6.21.0
+PyYAML==6.0.3
+ortools==9.15.6755
+click==8.5.0
+keyring==25.7.0
 # Build-time only (for the portable executable):
 #   pyinstaller

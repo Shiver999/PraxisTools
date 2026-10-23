@@ -1,229 +1,99 @@
-import os
-from glob import glob
+"""Quercus assignment reads and checked grade/file writes."""
 
-import requests as r
+from pathlib import Path
+from urllib.parse import quote
+
+from .quercus_api import get_pages, request
+from .safety import matches_identifier
 
 
-class QuercusAssignment(object):
-    """A class to interact with the Quercus API for uploading and managing course assignments.
-
-    This class provides methods for accessing course details, student lists, and student submissions for courses at UofT, and provides methods for uploading grades/rubrics.
-
-    Most of this code has been adapted from # TODO I forgot where I got it lol
-
-    Attributes:
-        course_id (str): The course number on Quercus
-        assignment_id (str, optional): The assignment number on Quercus (if provided)
-        auth_key (dict): The auth token for canvas API. See Readme for more details.
-        endpoints (dict): A collection of API endpoint URLs related to the course, assignment, submissions, groups, and students.
-        course (dict): The course information fetched from the API.
-        assignment (dict): The assignment information fetched from the API.
-        group_ids (list): A list of group IDs associated with the course.
-        students (dict): A dictionary of records for students enrolled in the course
-
-    Methods:
-        _get_course(): Fetches course information from the Quercus API.
-        _get_assignment(): Fetches assignment information from the Quercus API.
-        _get_groups(): Fetches group IDs associated with the course.
-        _get_student_list(): Fetches the list of students enrolled in the course.
-
-    """
-
+class QuercusAssignment:
     def __init__(self, course_id, assignment_id, auth_key):
-        self.course_id = course_id
-        self.assignment_id = assignment_id
-
+        self.course_id = str(course_id)
+        self.assignment_id = str(assignment_id)
         self.auth_key = {"Authorization": f"Bearer {auth_key}"}
-
-        self.endpoints = {
-            "course": f"https://q.utoronto.ca/api/v1/courses/{course_id}/",
-            "assignment": f"https://q.utoronto.ca/api/v1/courses/{course_id}/"
-            f"assignments/{assignment_id}",
-            "submission": f"https://q.utoronto.ca/api/v1/courses/{course_id}/"
-            f"assignments/{assignment_id}/submissions/sis_user_id:",
-            "submission_comments_suffix": "/comments/files",
-            "groups": "https://q.utoronto.ca/api/v1/group_categories/",
-            "groups_suffix": "/groups",
-            "group_users": "https://q.utoronto.ca/api/v1/groups/",
-            "group_users_suffix": "/users",
-        }
-
-        self.assignment = self._get_assignment()
-        self.assignment_id = assignment_id
+        base = f"https://q.utoronto.ca/api/v1/courses/{course_id}/assignments/{assignment_id}"
+        self.endpoints = {"assignment": base, "submission": base + "/submissions/sis_user_id:"}
+        self.assignment = request("GET", base, headers=self.auth_key).json()
         self.group_ids = self._get_groups()
 
-    def _get_assignment(self):
-        url = self.endpoints["assignment"]
-        response = r.get(url, headers=self.auth_key)
-
-        return response.json()
-
     def _get_groups(self):
-        if self.is_group():
-            url = (
-                self.endpoints["groups"]
-                + str(self.assignment["group_category_id"])
-                + self.endpoints["groups_suffix"]
-            )
-
-            data = {"include": ["users"]}
-            params = {"per_page": 200}
-
-            response = r.get(url, params=params, data=data, headers=self.auth_key)
-
-            group_data = response.json()
-
-            group_ids = {}
-
-            print(f"Data length: {len(group_data)}")
-
-            if len(group_data) > 0:
-                for group in group_data:
-                    group_ids[group["name"]] = group["id"]
-
-            links = response.headers["Link"].split(",")
-
-            while len(links) > 1 and "next" in links[1]:
-                next_url = links[1].split("<")[1].split(">")[0].strip()
-                print(next_url)
-                response = r.get(next_url, headers=self.auth_key)
-
-                print(response.headers["Link"])
-
-                group_data = response.json()
-
-                print(response.status_code)
-                print(response.content)
-                print(group_data)
-
-                print(f"Data length: {len(group_data)}")
-
-                if len(group_data) > 0:
-                    for group in group_data:
-                        group_ids[group["name"]] = group["id"]
-
-                links = response.headers["Link"].split(",")
-
-            return group_ids
-
-        else:
-            return None
+        if not self.is_group():
+            return {}
+        category = self.assignment["group_category_id"]
+        groups = get_pages(f"https://q.utoronto.ca/api/v1/group_categories/{category}/groups", self.auth_key)
+        result = {}
+        for group in groups:
+            name = str(group["name"])
+            if name in result:
+                raise ValueError(f"Duplicate group name: {name}")
+            result[name] = group["id"]
+        return result
 
     def get_assignment_title(self):
         return self.assignment["name"]
 
     def is_group(self):
-        return self.assignment["group_category_id"] is not None
+        return self.assignment.get("group_category_id") is not None
 
     def group_data_parser(self, group_info):
-        """Given group info (id, grade), returns individual student info (id, group grade)
+        group_name = str(group_info["id"])
+        if group_name not in self.group_ids:
+            raise ValueError(f"Unknown assignment group: {group_name}")
+        users = get_pages(f"https://q.utoronto.ca/api/v1/groups/{self.group_ids[group_name]}/users", self.auth_key)
+        if not users:
+            raise ValueError(f"Group has no members: {group_name}")
+        result = []
+        for user in users:
+            if not user.get("sis_user_id"):
+                raise ValueError(f"A member of {group_name} has no SIS user ID.")
+            result.append({"id": str(user["sis_user_id"]), "grade": group_info.get("grade"), "group_id": group_name})
+        return result
 
-        Args:
-            group_info: todo
-
-        Returns:
-            list: a list of dicts containing student grading information
-        """
-
-        url = (
-            self.endpoints["group_users"]
-            + str(self.group_ids[group_info["id"]])
-            + self.endpoints["group_users_suffix"]
-        )
-
-        params = {"per_page": 20}
-
-        response = r.get(url, params=params, headers=self.auth_key)
-
-        parsed_data = []
-
-        for user in response.json():
-            parsed_data.append(
-                {
-                    "id": user[
-                        "sis_user_id"
-                    ],  # TODO verify that this is actually the SIS user_id, since all other functions use UTORID and idk if they are interchangeable
-                    "grade": group_info["grade"],
-                    "group_id": group_info["id"],
-                }
-            )
-
-        return parsed_data
+    def submission_url(self, user_id):
+        return self.endpoints["submission"] + quote(str(user_id), safe="")
 
     def post_grade(self, user_id, grade):
-        """Posts the grade for a given user
+        request("PUT", self.submission_url(user_id),
+                data={"submission[posted_grade]": str(grade)}, headers=self.auth_key)
 
-        Args:
-            user_id (int): Quercus sis_id for the user
-            grade (float): Grade for the user
-        """
-        # update the grade
-        url = self.endpoints["submission"] + f"{user_id}"
-        grade_info = {"submission[posted_grade]": f"{grade:.1f}"}
-        response = r.put(url, data=grade_info, headers=self.auth_key)
-
-    def upload(self, user_id: int, file_paths: list, group_id=None):
-        """Upload grading files (rubrics, mark-ups, etc.) for a given user.
-
-        This method searches a list of filepaths for files
-
-        Args:
-            user_id (int): Quercus sis_id for the user
-            file_paths (list): A list of filepaths to search for relevant files
-            group_ (optional): The group id
-        """
+    def find_files(self, user_id, file_paths, group_id=None):
+        """Require one unambiguous PDF in each requested folder."""
+        identifier = group_id if group_id is not None else user_id
+        found = []
         for base in file_paths:
-            # get the absolute file path based on weather it is a group or individual assignment
+            base = Path(base)
+            if not base.is_dir():
+                raise ValueError(f"Upload folder not found: {base}")
+            matches = sorted(p for p in base.rglob("*") if p.is_file()
+                             and p.suffix.lower() == ".pdf"
+                             and matches_identifier(p, identifier, prefix=True))
+            if len(matches) != 1:
+                raise ValueError(f"Expected one PDF for {identifier!r} in {base}; found {len(matches)}.")
+            found.append(matches[0])
+        if len({p.resolve() for p in found}) != len(found):
+            raise ValueError("Upload folders select the same PDF more than once.")
+        return found
 
-            try:
-                file_path = (
-                    glob(f"{base}/**/{user_id}*.pdf", recursive=True)[0]
-                    if group_id is None
-                    else glob(f"{base}/**/{group_id}*.pdf", recursive=True)[0]
-                )
-            except IndexError:
-                return 0, user_id, base
+    def upload_file(self, user_id, file_path):
+        path = Path(file_path)
+        url = self.submission_url(user_id)
+        upload = request("POST", url + "/comments/files", headers=self.auth_key,
+                         data={"name": path.name, "size": path.stat().st_size,
+                               "content_type": "application/pdf"}).json()
+        if not str(upload["upload_url"]).startswith("https://"):
+            raise ValueError("API returned an insecure upload URL.")
+        # Canvas storage receives only its upload parameters, never the API token.
+        with path.open("rb") as stream:
+            response = request("POST", upload["upload_url"], data=upload["upload_params"],
+                               files={"file": (path.name, stream, "application/pdf")})
+        file_id = response.json()["id"]
+        request("PUT", url, headers=self.auth_key,
+                data={"comment[file_ids][]": [file_id], "comment[group_comment]": "false"})
 
-            # get the file name
-            file_name = file_path.split(f"{os.path.sep}")[-1]
-
-            # based on this post: https://community.canvaslms.com/t5/Canvas-Developers-Group/API-Assignment-Comments-File-Upload/td-p/176229
-            url = (
-                self.endpoints["submission"]
-                + f"{user_id}"
-                + self.endpoints["submission_comments_suffix"]
-            )
-
-            # Step 1: Get upload URL
-            file_info = {
-                "name": f"{file_name}",
-                "size": os.path.getsize(f"{file_path}"),
-                "content_type": "application/docx",
-            }
-
-            response = r.post(url, data=file_info, headers=self.auth_key)
-
-            # Step 2: Upload file
-            upload_url = response.json()["upload_url"]
-            upload_params = response.json()["upload_params"]
-
-            file_data = {"upload_file": open(f"{file_path}", "rb")}
-
-            response = r.post(upload_url, files=file_data, data=upload_params)
-
-            # Step 3: Attach as comment
-            file_id = response.json()["id"]
-
-            comment_url = (
-                f"https://q.utoronto.ca/api/v1/courses/{self.course_id}/"
-                f"assignments/{self.assignment_id}/submissions/sis_user_id:{user_id}"
-            )
-
-            comment_info = {
-                "comment[file_ids]": [file_id],
-                "comment[group_comment]": "true",
-            }
-
-            response = r.put(comment_url, data=comment_info, headers=self.auth_key)
-
-            return 1, user_id, base
+    def upload(self, user_id, file_paths, group_id=None):
+        """Compatibility helper; validates all folders before the first write."""
+        files = self.find_files(user_id, file_paths, group_id)
+        for path in files:
+            self.upload_file(user_id, path)
+        return len(files), user_id, files

@@ -8,6 +8,7 @@ build/
 team_assignments_verify.xlsx
 *.xlsx
 settings.json
+api_key.dpapi
 Pdf Data Extractor/
 Praxis Team Builder/
 Prefill Rubric Tool/

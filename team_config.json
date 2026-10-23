@@ -1,5 +1,5 @@
 {
-  "input_excel": "/Users/rogercarrick/Library/Mobile Documents/com~apple~CloudDocs/ESC102 2026/Teaming/Team Tool/V2/students.xlsx",
+  "input_excel": "students.xlsx",
   "sheet_name": "Sheet1",
   "output_excel": "team_assignments.xlsx",
 
@@ -101,7 +101,7 @@
   },
 
   "exceptions": {
-    "enabled": true,
+    "enabled": false,
     "csv_path": "exceptions.csv",
     "prefer_pair_default_weight": 3
   }

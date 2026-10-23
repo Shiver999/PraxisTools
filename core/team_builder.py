@@ -11,15 +11,15 @@ Key features implemented:
   - No repeat teammates based on last term "Team" column
   - Gender rule: no team with exactly one female
   - BAND rule: if any BAND in {0,1} on a team, then exactly one such student and all others BAND==3
-  - BAND1 Mandarin rule: if a team has any BAND==1 student, require >=2 Mandarin=="comfortable" students
 - Soft objectives:
+  - Prefer >=2 Mandarin=="comfortable" students on teams with a BAND==1 student
   - Categorical spread (e.g., HPILSA and BB diversity)
   - Binary balance (optional)
   - On-campus residence matching (pair-based reward)
   - Off-campus commute matching (pair-based reward using commute categories)
   - P1 Grade spread via bucket column
   - Exceptions CSV preferences (prefer_pair)
-- Exceptions CSV (may be missing or empty without error):
+- Exceptions CSV (must exist if enabled; empty is allowed):
   - cannot_pair, prefer_pair, force_team
 - Output workbook includes:
   - Assignments, Summary, TeamStats, BlockStats, Flags
@@ -34,11 +34,16 @@ Requires:
 
 import json
 import os
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 from ortools.sat.python import cp_model
+
+from src.safety import atomic_write, check_outputs
+from core.objectives import ObjectiveScores, categorical_bounds, pair_bounds, weight_value
+from core.custom_rules import apply_rules, prepare_rules, rule_report
 
 
 # ----------------------------
@@ -46,9 +51,7 @@ from ortools.sat.python import cp_model
 # ----------------------------
 
 def normalize_str(val: Any) -> str:
-    if val is None:
-        return ""
-    if isinstance(val, float) and pd.isna(val):
+    if val is None or pd.isna(val):
         return ""
     return str(val).strip().lower()
 
@@ -58,9 +61,7 @@ def normalize_bool(val: Any) -> Optional[int]:
     Convert spreadsheet truthy/falsey values into {0,1} where possible.
     Returns None for blank/unparseable.
     """
-    if val is None:
-        return None
-    if isinstance(val, float) and pd.isna(val):
+    if val is None or pd.isna(val):
         return None
     if isinstance(val, bool):
         return 1 if val else 0
@@ -114,9 +115,7 @@ def normalize_int(val: Any) -> Optional[int]:
     Convert spreadsheet numeric-ish values to int.
     Returns None for blanks/unparseable.
     """
-    if val is None:
-        return None
-    if isinstance(val, float) and pd.isna(val):
+    if val is None or pd.isna(val):
         return None
     s = str(val).strip()
     if not s:
@@ -131,7 +130,7 @@ def norm_text(val: Any) -> str:
     """
     Robust text normalization for categorical comparisons.
     """
-    if val is None or (isinstance(val, float) and pd.isna(val)):
+    if val is None or pd.isna(val):
         return ""
     return str(val).strip().lower()
 
@@ -222,21 +221,20 @@ def load_exceptions(cfg: Dict[str, Any]) -> pd.DataFrame:
     Returns a normalized exceptions dataframe with columns:
     type, student_a, student_b, team_label, weight
 
-    Does NOT error if the file is missing or empty.
+    Errors if enabled without an existing file; empty files are allowed.
     """
     ex_cfg = cfg.get("exceptions", {})
     if not ex_cfg.get("enabled", False):
         return pd.DataFrame(columns=["type", "student_a", "student_b", "team_label", "weight"])
 
     path = ex_cfg.get("csv_path", "")
-    if not path:
-        return pd.DataFrame(columns=["type", "student_a", "student_b", "team_label", "weight"])
-
-    if not os.path.exists(path) or os.path.getsize(path) == 0:
+    if not path or not os.path.isfile(path):
+        raise ValueError("Exceptions are enabled; choose an existing CSV or disable exceptions.")
+    if os.path.getsize(path) == 0:
         return pd.DataFrame(columns=["type", "student_a", "student_b", "team_label", "weight"])
 
     try:
-        df_ex = pd.read_csv(path)
+        df_ex = pd.read_csv(path, dtype=str, keep_default_na=False)
     except Exception:
         # If file exists but is malformed, fail explicitly (this is usually a real issue)
         raise
@@ -276,12 +274,16 @@ def build_student_key_lookup(
             v1 = df_block.loc[i, id_col]
             k1 = normalize_str(v1)
             if k1:
+                if k1 in lookup and lookup[k1] != i:
+                    raise ValueError(f"Ambiguous student ID or fallback ID: {k1}")
                 lookup[k1] = i
 
         if fallback_id_col and fallback_id_col in df_block.columns:
             v2 = df_block.loc[i, fallback_id_col]
             k2 = normalize_str(v2)
             if k2:
+                if k2 in lookup and lookup[k2] != i:
+                    raise ValueError(f"Ambiguous student ID or fallback ID: {k2}")
                 lookup[k2] = i
     return lookup
 
@@ -298,38 +300,27 @@ class TeamPlan:
 def compute_team_capacities(n: int, allowed_sizes: List[int]) -> TeamPlan:
     """
     Compute a list of team sizes (capacities) that sums to n using allowed sizes.
-    Preference: fewer larger teams (you can adjust preference if desired).
+    Preference: fewer largest teams, preserving the original 4/5 policy.
+    Uses every allowed size, including intermediate sizes.
     """
-    allowed_sizes = sorted(allowed_sizes)
+    if not allowed_sizes or any(type(s) is not int or s <= 0 for s in allowed_sizes):
+        raise ValueError("Team sizes must be a non-empty list of positive integers.")
+    allowed_sizes = sorted(set(allowed_sizes))
     if n <= 0:
         return TeamPlan([])
 
-    # General approach: try combinations of allowed sizes.
-    # For your current use (4/5), this is fast and deterministic.
-    best = None  # (key, capacities)
-
-    for k in range(0, n + 1):
-        # k = number of max-size teams, solve remainder with min-size
-        max_size = allowed_sizes[-1]
-        min_size = allowed_sizes[0]
-        remaining = n - k * max_size
-        if remaining < 0:
-            continue
-        if remaining % min_size != 0:
-            continue
-        m = remaining // min_size
-        capacities = [max_size] * k + [min_size] * m
-
-        # Key: prefer fewer 5s, then fewer teams (slightly)
-        key = (k, len(capacities))
-        if best is None or key < best[0]:
-            best = (key, capacities)
-
-    if best is None:
+    plans = {0: ()}
+    def preference(capacities):
+        return tuple(capacities.count(s) for s in reversed(allowed_sizes[1:])) + (len(capacities),)
+    for total in range(1, n + 1):
+        candidates = [plans[total - s] + (s,) for s in allowed_sizes if total - s in plans]
+        if candidates:
+            plans[total] = min(candidates, key=preference)
+    if n not in plans:
         raise ValueError(f"Cannot partition {n} students into team sizes {allowed_sizes}.")
 
     # Put larger teams first for readability
-    capacities = sorted(best[1], reverse=True)
+    capacities = sorted(plans[n], reverse=True)
     return TeamPlan(capacities=capacities)
 
 
@@ -493,7 +484,7 @@ def solve_block(
     # Exceptions (hard + soft)
     # ----------------------------
 
-    objective_terms = []
+    scores = ObjectiveScores(cfg.get("normalize_objectives", False))
 
     block_label = make_block_label(block_key)
     student_lookup = build_student_key_lookup(df_block, cfg["id_col"], cfg.get("fallback_id_col"))
@@ -513,13 +504,15 @@ def solve_block(
                     model.Add(x[(s1, t)] + x[(s2, t)] <= 1)
 
         # Soft: prefer_pair
-        default_w = int(ex_cfg.get("prefer_pair_default_weight", 3))
+        default_w = weight_value(ex_cfg.get("prefer_pair_default_weight", 3))
+        preference_terms = []
+        preference_max = 0
         for _, r in df_pairs[df_pairs["type"] == "prefer_pair"].iterrows():
             a = normalize_str(r["student_a"])
             b = normalize_str(r["student_b"])
             if a in student_lookup and b in student_lookup:
                 s1, s2 = student_lookup[a], student_lookup[b]
-                w = int(r["weight"]) if pd.notna(r["weight"]) else default_w
+                w = weight_value(r["weight"]) if pd.notna(r["weight"]) else default_w
 
                 y = []
                 for t in teams:
@@ -528,7 +521,11 @@ def solve_block(
                     model.Add(yt <= x[(s2, t)])
                     model.Add(yt >= x[(s1, t)] + x[(s2, t)] - 1)
                     y.append(yt)
-                objective_terms.append(w * sum(y))
+                preference_terms.append(w * sum(y))
+                preference_max += w
+
+        # CSV weights rank pairs within this objective; its overall priority is separate.
+        scores.add(sum(preference_terms), ex_cfg.get("prefer_pair_weight", 1), 0, preference_max)
 
 
         # Hard: force_team (team_label must target this block)
@@ -562,7 +559,7 @@ def solve_block(
     p1cfg = objectives.get("p1_grade_spread", {})
     if p1cfg.get("enabled", False):
         bucket_col = p1cfg.get("output_bucket_col", "P1_Grade_Bucket")
-        w = int(p1cfg.get("weight", 1))
+        w = weight_value(p1cfg.get("weight", 1))
         objectives = dict(objectives)  # shallow copy
         objectives.setdefault("categorical_spread", [])
         objectives["categorical_spread"] = [{"col": bucket_col, "weight": w}] + objectives["categorical_spread"]
@@ -572,7 +569,7 @@ def solve_block(
     if oc_res_cfg.get("enabled", False):
         on_campus_col = oc_res_cfg.get("on_campus_col", "On Campus")
         residence_col = oc_res_cfg.get("residence_col", "Residence")
-        weight = int(oc_res_cfg.get("weight", 1))
+        weight = weight_value(oc_res_cfg.get("weight", 1))
 
         if on_campus_col in df_block.columns and residence_col in df_block.columns:
             oncampus = []
@@ -588,6 +585,7 @@ def solve_block(
                 for i in students
             ]
 
+            residence_terms = []
             for t in teams:
                 for r in residences_norm:
                     c = model.NewIntVar(0, capacities[t], f"oncampus_res_{t}_{r}_count")
@@ -606,7 +604,10 @@ def solve_block(
                     p2 = model.NewIntVar(0, capacities[t] * (capacities[t] - 1), f"oncampus_res_{t}_{r}_p2")
                     model.AddMultiplicationEquality(p2, [c, c_minus_1])
 
-                    objective_terms.append(weight * p2)
+                    residence_terms.append(p2)
+            counts = [sum(oncampus[s] for s in students if residence_of_student[s] == r)
+                      for r in residences_norm]
+            scores.add(sum(residence_terms), weight, *pair_bounds(counts, capacities))
 
     # Soft objective: If a team has BAND==1, prefer having >=2 Mandarin=="comfortable"
     b1o_cfg = objectives.get("band1_mandarin_comfortable_pair", {})
@@ -615,7 +616,7 @@ def solve_block(
         band1_value = int(b1o_cfg.get("band1_value", 1))
         mandarin_col = b1o_cfg.get("mandarin_col", "Mandarin")
         comfortable_value = str(b1o_cfg.get("comfortable_value", "comfortable")).strip().lower()
-        weight = int(b1o_cfg.get("weight", 1))
+        weight = weight_value(b1o_cfg.get("weight", 1))
 
         if band_col in df_block.columns and mandarin_col in df_block.columns:
             band_vals = [normalize_int(df_block.loc[i, band_col]) for i in students]
@@ -626,6 +627,7 @@ def solve_block(
                 for i in students
             ]
 
+            mandarin_terms = []
             for t in teams:
                 band1_count = model.NewIntVar(0, capacities[t], f"band1_count_obj_t{t}")
                 model.Add(band1_count == sum(is_band1[s] * x[(s, t)] for s in students))
@@ -648,7 +650,9 @@ def solve_block(
                 model.Add(good >= has_band1 + has_two_comf - 1)
 
                 # Reward only when a BAND==1 student exists and the team has >=2 "comfortable"
-                objective_terms.append(weight * good)
+                mandarin_terms.append(good)
+            scores.add(sum(mandarin_terms), weight, 0,
+                       min(num_teams, sum(is_band1), sum(is_comfortable) // 2))
 
 
     # Soft: Off-campus commute match (pair-based reward within commute bands)
@@ -657,10 +661,10 @@ def solve_block(
         on_campus_col = occ_cfg.get("on_campus_col", "On Campus")
         commute_col = occ_cfg.get("commute_col", "Commute")
         categories = occ_cfg.get("categories", ["0-30min", "30-60min", "60-90min", ">90min"])
-        weight = int(occ_cfg.get("weight", 1))
+        weight = weight_value(occ_cfg.get("weight", 1))
 
         if on_campus_col in df_block.columns and commute_col in df_block.columns:
-            categories_norm = [str(c).strip().lower() for c in categories if str(c).strip()]
+            categories_norm = sorted({str(c).strip().lower() for c in categories if str(c).strip()})
 
             offcampus = []
             for i in students:
@@ -669,6 +673,7 @@ def solve_block(
 
             commute_of_student = [norm_text(df_block.loc[i, commute_col]) for i in students]
 
+            commute_terms = []
             for t in teams:
                 for cat in categories_norm:
                     c = model.NewIntVar(0, capacities[t], f"offcampus_commute_{t}_{cat}_count")
@@ -686,12 +691,15 @@ def solve_block(
                     p2 = model.NewIntVar(0, capacities[t] * (capacities[t] - 1), f"offcampus_commute_{t}_{cat}_p2")
                     model.AddMultiplicationEquality(p2, [c, c_minus_1])
 
-                    objective_terms.append(weight * p2)
+                    commute_terms.append(p2)
+            counts = [sum(offcampus[s] for s in students if commute_of_student[s] == cat)
+                      for cat in categories_norm]
+            scores.add(sum(commute_terms), weight, *pair_bounds(counts, capacities))
 
     # Soft: categorical spread (max distinct categories per team)
     for item in objectives.get("categorical_spread", []):
         col = item["col"]
-        weight = int(item.get("weight", 1))
+        weight = weight_value(item.get("weight", 1))
         if col not in df_block.columns:
             continue
 
@@ -715,12 +723,14 @@ def solve_block(
                 else:
                     model.AddMaxEquality(present[(t, cat)], members)
 
-        objective_terms.append(weight * sum(present[(t, cat)] for t in teams for cat in categories))
+        counts = [cat_of_student.count(cat) for cat in categories]
+        scores.add(sum(present[(t, cat)] for t in teams for cat in categories),
+                   weight, *categorical_bounds(counts, capacities))
 
     # Soft: binary balance (minimize deviation from proportional distribution)
     for item in objectives.get("binary_balance", []):
         col = item["col"]
-        weight = int(item.get("weight", 1))
+        weight = weight_value(item.get("weight", 1))
         if col not in df_block.columns:
             continue
 
@@ -731,20 +741,28 @@ def solve_block(
 
         total = sum(b)
 
+        deviations = []
+        min_deviation = max_deviation = 0
         for t in teams:
             team_b = model.NewIntVar(0, capacities[t], f"{col}_count_t{t}")
             model.Add(team_b == sum(b[s] * x[(s, t)] for s in students))
 
             target = int(round(total * (capacities[t] / max(1, n))))
             dev = model.NewIntVar(0, capacities[t], f"{col}_dev_t{t}")
-            model.Add(dev >= team_b - target)
-            model.Add(dev >= target - team_b)
+            model.AddAbsEquality(dev, team_b - target)
 
-            objective_terms.append(-weight * dev)
+            deviations.append(dev)
+            low = max(0, total - (n - capacities[t]))
+            high = min(total, capacities[t])
+            min_deviation += max(0, low - target, target - high)
+            max_deviation += max(abs(low - target), abs(high - target))
+        scores.add(-sum(deviations), weight, -max_deviation, -min_deviation)
+
+    apply_rules(model, x, capacities, df_block, cfg.get("custom_rules", []), scores)
 
     # Set objective
-    if objective_terms:
-        model.Maximize(sum(objective_terms))
+    if scores.terms:
+        model.Maximize(sum(scores.terms))
 
     # Solve
     solver = cp_model.CpSolver()
@@ -755,7 +773,8 @@ def solve_block(
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         raise RuntimeError(
             f"No feasible solution for block {block_label} with {n} students. "
-            f"Constraints may be too tight or data may be inconsistent."
+            f"Constraints may be too tight or data may be inconsistent. "
+            f"Enabled custom hard rules: {[r.name for r in prepare_rules(df_block, cfg.get('custom_rules', [])) if r.mode == 'hard']}"
         )
 
     # Extract assignments
@@ -790,7 +809,10 @@ def add_statistics_sheets(final: pd.DataFrame, cfg: Dict[str, Any], writer: pd.E
     gender_col = gender_cfg.get("gender_col", "Gender")
     female_values = {str(v).strip().lower() for v in gender_cfg.get("female_values", ["female", "f", "woman"])}
 
-    on_campus_col = objectives.get("on_campus_residence_match", {}).get("on_campus_col", "On Campus")
+    offcampus_rule = constraints.get("no_single_off_campus_member", {})
+    campus_source = (offcampus_rule if offcampus_rule.get("enabled", False)
+                     else objectives.get("on_campus_residence_match", {}))
+    on_campus_col = campus_source.get("on_campus_col", "On Campus")
     residence_col = objectives.get("on_campus_residence_match", {}).get("residence_col", "Residence")
 
     commute_col = objectives.get("off_campus_commute_match", {}).get("commute_col", "Commute")
@@ -859,12 +881,17 @@ def add_statistics_sheets(final: pd.DataFrame, cfg: Dict[str, Any], writer: pd.E
                 out["band_other"] += 1
         return out
 
-    band_dist = (
-        df.groupby(team_group_cols, sort=False)["_band"]
-        .apply(band_counts)
-        .apply(pd.Series)
-        .reset_index()
-    )
+    band_cfg = constraints.get("band_pairing_rule", {})
+    low_values = set(band_cfg.get("low_values", [0, 1]))
+    required = band_cfg.get("required_value_for_others", 3)
+    band_rows = []
+    for key, sub in df.groupby(team_group_cols, sort=False):
+        row = dict(zip(team_group_cols, key))
+        row.update(band_counts(sub["_band"]))
+        row["band_low_count"] = sub["_band"].isin(low_values).sum()
+        row["band_required_count"] = sub["_band"].eq(required).sum()
+        band_rows.append(row)
+    band_dist = pd.DataFrame(band_rows)
 
     # On-campus residence concentration: top on-campus residence + its count
     def top_oncampus_residence(sub: pd.DataFrame) -> Tuple[str, int]:
@@ -913,16 +940,21 @@ def add_statistics_sheets(final: pd.DataFrame, cfg: Dict[str, Any], writer: pd.E
 
     team_stats["female_frac"] = team_stats["female_count"] / team_stats["team_size"]
     team_stats["on_campus_frac"] = team_stats["on_campus_count"] / team_stats["team_size"]
-            # Off-campus count and check (no exactly one off-campus member)
+    # Off-campus count and check (no exactly one off-campus member)
     team_stats["off_campus_count"] = team_stats["team_size"] - team_stats["on_campus_count"]
-    team_stats["check_offcampus_ok"] = team_stats["off_campus_count"] != 1
+    team_stats["check_offcampus_ok"] = (
+        team_stats["off_campus_count"] != 1
+        if constraints.get("no_single_off_campus_member", {}).get("enabled", False) else True
+    )
 
     # -------------------------
     # Explicit constraint checks
     # -------------------------
 
     # Check 1: Gender (not exactly one female)
-    team_stats["check_gender_ok"] = team_stats["female_count"] != 1
+    team_stats["check_gender_ok"] = (
+        team_stats["female_count"] != 1 if gender_cfg.get("enabled", False) else True
+    )
 
     # Check 2: BAND pairing rule (if enabled)
     band_enabled = bool(constraints.get("band_pairing_rule", {}).get("enabled", False))
@@ -931,28 +963,52 @@ def add_statistics_sheets(final: pd.DataFrame, cfg: Dict[str, Any], writer: pd.E
             if c not in team_stats.columns:
                 team_stats[c] = 0
 
-        team_stats["band_low_count"] = team_stats["band_0"].fillna(0) + team_stats["band_1"].fillna(0)
-        team_stats["band_expected_3_if_low"] = team_stats["team_size"] - 1
+        team_stats["band_expected_required_if_low"] = team_stats["team_size"] - 1
 
         team_stats["check_band_ok"] = (
             (team_stats["band_low_count"] == 0)
             | (
                 (team_stats["band_low_count"] == 1)
-                & (team_stats["band_3"].fillna(0) == team_stats["band_expected_3_if_low"])
+                & (team_stats["band_required_count"] == team_stats["band_expected_required_if_low"])
             )
         )
     else:
-        team_stats["band_low_count"] = 0
-        team_stats["band_expected_3_if_low"] = None
+        team_stats["band_expected_required_if_low"] = None
         team_stats["check_band_ok"] = True
-
-
-
     team_stats["check_all_ok"] = (
-    team_stats["check_gender_ok"]
-    & team_stats["check_band_ok"]
-    & team_stats["check_offcampus_ok"]
-)
+        team_stats["check_gender_ok"]
+        & team_stats["check_band_ok"]
+        & team_stats["check_offcampus_ok"]
+    )
+
+    # Validate the other enabled hard rules against the actual assignments too.
+    repeat_cfg = constraints.get("no_repeat_teammates", {})
+    commute_cfg = constraints.get("commute_support_for_long_commuters", {})
+    extra_checks = []
+    for key, sub in df.groupby(team_group_cols, sort=False):
+        row = dict(zip(team_group_cols, key))
+        repeat_ok = True
+        if repeat_cfg.get("enabled", False):
+            previous = sub[repeat_cfg.get("prev_team_col", "Team")].map(normalize_str)
+            repeat_ok = not previous[previous.ne("")].duplicated().any()
+        commute_ok = True
+        if commute_cfg.get("enabled", False):
+            commutes = sub[commute_cfg.get("commute_col", "Commute")].map(norm_text)
+            long_values = {norm_text(v) for v in commute_cfg.get("long_values", ["60-90min", ">90min"])}
+            support_values = {norm_text(v) for v in commute_cfg.get("support_values", ["30-60min", "60-90min", ">90min"])}
+            commute_ok = not commutes.isin(long_values).any() or commutes.isin(support_values).sum() >= 2
+        row.update(check_no_repeat_ok=repeat_ok, check_commute_support_ok=commute_ok)
+        extra_checks.append(row)
+    team_stats = team_stats.merge(pd.DataFrame(extra_checks), on=team_group_cols, how="left")
+    team_stats["check_all_ok"] &= team_stats["check_no_repeat_ok"] & team_stats["check_commute_support_ok"]
+    custom = rule_report(final.reset_index(drop=True), cfg)
+    if not custom.empty:
+        hard = custom[custom["Mode"] == "hard"]
+        if not hard.empty:
+            checks = hard.groupby(team_group_cols)["Satisfied"].all().rename("check_custom_ok").reset_index()
+            team_stats = team_stats.merge(checks, on=team_group_cols, how="left")
+            team_stats["check_all_ok"] &= team_stats["check_custom_ok"]
+        custom.to_excel(writer, index=False, sheet_name="CustomRules")
 
 
     # -------------------------
@@ -979,12 +1035,16 @@ def add_statistics_sheets(final: pd.DataFrame, cfg: Dict[str, Any], writer: pd.E
                     out["band_3"] += 1
         return out
 
-    block_band = (
-        df.groupby(block_cols, sort=False)["_band"]
-        .apply(band_supply)
-        .apply(pd.Series)
-        .reset_index()
-    )
+    block_band_rows = []
+    for key, sub in df.groupby(block_cols, sort=False):
+        if not isinstance(key, tuple):
+            key = (key,)
+        row = dict(zip(block_cols, key))
+        row.update(band_supply(sub["_band"]))
+        row["band_low_count"] = sub["_band"].isin(low_values).sum()
+        row["band_required_count"] = sub["_band"].eq(required).sum()
+        block_band_rows.append(row)
+    block_band = pd.DataFrame(block_band_rows)
 
     block_stats = block_sizes.merge(block_female, on=block_cols, how="left")
     block_stats = block_stats.merge(block_oncampus, on=block_cols, how="left")
@@ -1000,9 +1060,9 @@ def add_statistics_sheets(final: pd.DataFrame, cfg: Dict[str, Any], writer: pd.E
     flags = team_stats.copy()
     flags["flag_failed_constraints"] = ~flags["check_all_ok"]
     flags["flag_no_females"] = flags["female_count"] == 0
-    flags["flag_band_low_present"] = (flags.get("band_0", 0).fillna(0) + flags.get("band_1", 0).fillna(0)) > 0
-    flags["flag_band_missing"] = flags.get("band_missing", 0).fillna(0) > 0
-    flags["flag_single_offcampus_member"] = ~flags["check_offcampus_ok"]
+    flags["flag_band_low_present"] = flags["band_low_count"] > 0
+    flags["flag_band_missing"] = flags["band_missing"].fillna(0) > 0
+    flags["flag_single_offcampus_member"] = flags["off_campus_count"] == 1
 
 
     # Weak residence cluster: if >=2 on-campus students but top residence count < 2
@@ -1031,9 +1091,54 @@ def add_statistics_sheets(final: pd.DataFrame, cfg: Dict[str, Any], writer: pd.E
 # Main
 # ----------------------------
 
-def run(cfg: Dict[str, Any], log=print) -> None:
+def validate_input(df: pd.DataFrame, cfg: Dict[str, Any]) -> None:
+    """Fail explicitly when enabled rules cannot be applied to the input."""
+    if df.empty:
+        raise ValueError("Student workbook contains no students.")
+    prepare_rules(df, cfg.get("custom_rules", []))
+    compute_team_capacities(0, cfg.get("constraints", {}).get("team_sizes_allowed", []))
+    if float(cfg.get("solver_max_time_seconds", 60)) <= 0 or int(cfg.get("solver_num_workers", 8)) <= 0:
+        raise ValueError("Solver time and worker count must be positive.")
+    constraints = cfg.get("constraints", {})
+    objectives = cfg.get("objectives", {})
+    if type(cfg.get("normalize_objectives", False)) is not bool:
+        raise ValueError("normalize_objectives must be true or false.")
+    rules = [
+        (constraints, "no_repeat_teammates", [("prev_team_col", "Team")]),
+        (constraints, "gender_constraint", [("gender_col", "Gender")]),
+        (constraints, "band_pairing_rule", [("band_col", "BAND")]),
+        (constraints, "no_single_off_campus_member", [("on_campus_col", "On Campus")]),
+        (constraints, "commute_support_for_long_commuters", [("commute_col", "Commute")]),
+        (objectives, "on_campus_residence_match", [("on_campus_col", "On Campus"), ("residence_col", "Residence")]),
+        (objectives, "off_campus_commute_match", [("on_campus_col", "On Campus"), ("commute_col", "Commute")]),
+        (objectives, "band1_mandarin_comfortable_pair", [("band_col", "BAND"), ("mandarin_col", "Mandarin")]),
+        (objectives, "p1_grade_spread", [("grade_col", "P1 Grade")]),
+    ]
+    for section, name, columns in rules:
+        rule = section.get(name, {})
+        if rule.get("enabled", False):
+            if section is objectives:
+                weight_value(rule.get("weight", 1))
+            for key, default in columns:
+                col = rule.get(key, default)
+                if col not in df.columns:
+                    raise ValueError(f"{name} enabled, but column '{col}' not found.")
+    gender = constraints.get("gender_constraint", {})
+    if gender.get("enabled", False) and gender.get("rule") != "not_exactly_one_female":
+        raise ValueError("Unknown gender constraint rule.")
+    for name in ("categorical_spread", "binary_balance"):
+        for item in objectives.get(name, []):
+            weight_value(item.get("weight", 1))
+            if item["col"] not in df.columns:
+                raise ValueError(f"{name} column '{item['col']}' not found.")
+
+
+def run(cfg: Dict[str, Any], log=print, *, overwrite=False, confirm_overwrite=None) -> None:
     """Run the full team-building pipeline from a config dictionary."""
-    df = pd.read_excel(cfg["input_excel"], sheet_name=cfg.get("sheet_name", 0))
+    # Preserve string IDs (including leading zeroes) without forcing numeric columns to strings.
+    id_types = {col: str for col in (cfg["id_col"], cfg.get("fallback_id_col")) if col}
+    df = pd.read_excel(cfg["input_excel"], sheet_name=cfg.get("sheet_name", 0), dtype=id_types)
+    validate_input(df, cfg)
 
     # Apply block mapping (creates SOLVER_BLOCK)
     df = apply_block_mapping(df, cfg)
@@ -1047,36 +1152,75 @@ def run(cfg: Dict[str, Any], log=print) -> None:
     if id_col not in df.columns and (not fallback_id_col or fallback_id_col not in df.columns):
         raise ValueError(f"Need '{id_col}' or fallback '{fallback_id_col}' column to uniquely identify students.")
     if id_col not in df.columns and fallback_id_col in df.columns:
-        df[id_col] = df[fallback_id_col].astype(str)
+        df[id_col] = df[fallback_id_col]
+    elif fallback_id_col and fallback_id_col in df.columns:
+        missing = df[id_col].isna() | df[id_col].astype(str).str.strip().eq("")
+        df.loc[missing, id_col] = df.loc[missing, fallback_id_col]
+    ids = df[id_col].map(normalize_str)
+    if ids.eq("").any() or ids.duplicated().any():
+        raise ValueError("Student IDs must be non-blank and unique.")
 
     # Group columns
     block_cols = cfg["block_cols"]
+    if not block_cols:
+        raise ValueError("At least one block column is required.")
     for c in block_cols:
         if c not in df.columns:
             raise ValueError(f"Block column '{c}' not found in data. (Did block mapping run?)")
+        if df[c].isna().any() or df[c].astype(str).str.strip().eq("").any():
+            raise ValueError(f"Block column '{c}' contains blank values.")
 
-    # Load exceptions (safe if missing/empty)
+    # Validate exceptions before starting any solver.
     df_ex = load_exceptions(cfg)
+    if cfg.get("exceptions", {}).get("enabled", False):
+        weight_value(cfg["exceptions"].get("prefer_pair_weight", 1))
+        weight_value(cfg["exceptions"].get("prefer_pair_default_weight", 3))
+    lookup = build_student_key_lookup(df.reset_index(drop=True), id_col, fallback_id_col)
+    for _, exception in df_ex.iterrows():
+        refs = [exception["student_a"]]
+        if exception["type"] != "force_team":
+            refs.append(exception["student_b"])
+        if any(normalize_str(ref) not in lookup for ref in refs):
+            raise ValueError("Exceptions CSV references a blank or unknown student ID.")
+        a = lookup[normalize_str(refs[0])]
+        block_a = tuple(df.loc[a, c] for c in block_cols)
+        if exception["type"] == "force_team":
+            label = str(exception["team_label"])
+            expected_prefix = make_block_label(block_a) + "-T"
+            if not label.startswith(expected_prefix) or not label[len(expected_prefix):].isdigit():
+                raise ValueError(f"force_team label does not target the student's block: {label!r}")
+        else:
+            b = lookup[normalize_str(refs[1])]
+            if a == b:
+                raise ValueError("A pair exception must reference two different students.")
+            if exception["type"] == "prefer_pair" and block_a != tuple(df.loc[b, c] for c in block_cols):
+                raise ValueError("prefer_pair students belong to different solver blocks.")
+
+    out_path = cfg.get("output_excel", "team_assignments.xlsx")
+    check_outputs([out_path], overwrite, confirm_overwrite,
+                  inputs=[cfg["input_excel"]] + ([cfg["exceptions"]["csv_path"]] if cfg.get("exceptions", {}).get("csv_path") else []))
 
     # Solve per block
+    log("Soft objectives: " + ("normalized priorities (relative preferences, not guarantees)."
+                              if cfg.get("normalize_objectives", False) else "legacy raw-score weights."))
     results = []
     for block_key, df_block in df.groupby(block_cols, sort=True):
         if not isinstance(block_key, tuple):
             block_key = (block_key,)
         df_block = df_block.reset_index(drop=True)
+        log(f"Solving block {make_block_label(block_key)}: {len(df_block)} students.")
         solved = solve_block(df_block, cfg, df_ex, block_key)
         results.append(solved)
 
     final = pd.concat(results, ignore_index=True)
 
-    out_path = cfg.get("output_excel", "team_assignments.xlsx")
-    with pd.ExcelWriter(out_path, engine="openpyxl") as writer:
-        final.to_excel(writer, index=False, sheet_name="Assignments")
-
-        summary = final.groupby(cfg["block_cols"] + ["team_label"]).size().reset_index(name="team_size")
-        summary.to_excel(writer, index=False, sheet_name="Summary")
-
-        add_statistics_sheets(final, cfg, writer)
+    def write_workbook(path):
+        with pd.ExcelWriter(path, engine="openpyxl") as writer:
+            final.to_excel(writer, index=False, sheet_name="Assignments")
+            summary = final.groupby(cfg["block_cols"] + ["team_label"]).size().reset_index(name="team_size")
+            summary.to_excel(writer, index=False, sheet_name="Summary")
+            add_statistics_sheets(final, cfg, writer)
+    atomic_write(out_path, write_workbook)
 
     log(f"Wrote: {out_path}")
 
@@ -1084,6 +1228,13 @@ def run(cfg: Dict[str, Any], log=print) -> None:
 def main(config_path: str = "team_config.json", log=print) -> None:
     with open(config_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
+    base = Path(config_path).resolve().parent
+    for key in ("input_excel", "output_excel"):
+        if cfg.get(key) and not Path(cfg[key]).is_absolute():
+            cfg[key] = str(base / cfg[key])
+    exceptions = cfg.get("exceptions", {})
+    if exceptions.get("csv_path") and not Path(exceptions["csv_path"]).is_absolute():
+        exceptions["csv_path"] = str(base / exceptions["csv_path"])
     run(cfg, log=log)
 
 

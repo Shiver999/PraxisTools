@@ -1,114 +1,84 @@
-import glob
+"""Validated batch copy/rename and delimiter-aware student file sorting."""
+
 import shutil
-import pathlib
+from pathlib import Path
 
 import pandas as pd
 
-
-def copy_rename(
-    student_list: pathlib.Path,
-    input_filepath: pathlib.Path,
-    output_dir: pathlib.Path = None,
-    name_cols=[],
-):
-    """Copies a file and renames it according to user-specified columns in a class .csv file.
-
-    This function reads a CSV file containing student information, and for each student,
-    it copies a specified input file to a designated output directory, renaming the file
-    based on the values from specified columns in the CSV.
-
-    Args:
-        student_list (pathlib.Path): A path to a CSV file containing student data.
-        input_filepath (pathlib.Path): A path to a file that needs to be copied.
-        output_dir (pathlib.Path, optional): A directory where the copied files will be saved.
-            If not provided, the output will be saved in the same directory as the input file.
-        name_cols (list, optional): A list of column indices or names from the CSV to use for
-            generating the new filenames. If empty, the first column value will be used.
-
-    Raises:
-        FileNotFoundError: #TODO
-    """
-
-    student_df = pd.read_csv(student_list)
-
-    # Get base filename
-    base = input_filepath.stem  # TODO allow users to optionally define names
-    ext = input_filepath.suffix
-
-    # Make sure output_dir exists
-    if output_dir:
-        output_dir.mkdir(exist_ok=True)
-    else:
-        output_dir = input_filepath.parent
-
-    for row in student_df.iterrows():
-        # Create filename
-        if name_cols:
-            filename = [row[1].iloc[x] for x in name_cols]
-            filename = "_".join(filename)
-        else:
-            filename = row[1].iloc[0]
-
-        filename = filename + "_" + base + ext
-        filename = filename.replace(" ", "_")  # remove any lingering spaces
-        filename = filename.lower()
-
-        # Copy file to new location
-        shutil.copyfile(input_filepath, output_dir / filename)
+from .safety import atomic_write, check_outputs, matches_identifier, safe_component
 
 
-def filesorter(
-    student_list: pathlib.Path,
-    input_folder: pathlib.Path,
-    sort_cols: list,
-    output_dir: pathlib.Path,
-    move: bool,
-    id_col: int,
-):
-    """
-    Sorts files into folders based on student identifiers from a CSV file.
+def _column(df, column):
+    if isinstance(column, int):
+        if not 0 <= column < len(df.columns):
+            raise ValueError(f"Column index out of range: {column}")
+        return df.columns[column]
+    if column not in df.columns:
+        raise ValueError(f"Column not found: {column}")
+    return column
 
-    Reads a list of students from a CSV file and searches for files in the specified
-    input folder that match the identifiers of each student. Files are organized into
-    subfolders created based on specified columns in the student data, with options to
-    either copy or move the files.
 
-    Args:
-        student_list (pathlib.Path): Path to the CSV file containing student data.
-        input_folder (pathlib.Path): Path to the folder where files to be sorted are located.
-        sort_cols (list): List of indices or column names used to create the output folder names.
-        output_dir (pathlib.Path, optional): Directory where sorted folders should be created.
-            If not provided, output folders will be created within the input folder.
-        move (bool, optional): If True, files will be moved; if False, files will be copied.
-            Defaults to False (copying file).
-        id_col (int, optional): Index of the column that contains student identifiers. Defaults
-            to 0 (leftmost column).
+def _students(path):
+    df = pd.read_csv(path, dtype=str, keep_default_na=False)
+    if df.empty:
+        raise ValueError("Student CSV contains no students.")
+    return df
 
-    Returns:
-        list: A list of student identifiers for which no matching files were found in the
-        input folder.
-    """
-    student_df = pd.read_csv(student_list)
-    print(student_df.head())
 
-    missing_students = []
-    for row in student_df.iterrows():
-        # Create output folder
-        output_folder = [str(row[1].iloc[x]) for x in sort_cols]
-        output_folder = output_dir / "/".join(output_folder)
-        output_folder.mkdir(exist_ok=True)
+def copy_rename(student_list, input_filepath, output_dir=None, name_cols=None,
+                *, overwrite=False, confirm_overwrite=None, log=print):
+    df = _students(student_list)
+    source = Path(input_filepath)
+    if not source.is_file():
+        raise FileNotFoundError(f"Input file not found: {source}")
+    out = Path(output_dir) if output_dir else source.parent
+    columns = [_column(df, c) for c in (name_cols or [0])]
+    targets = []
+    for _, row in df.iterrows():
+        name = "_".join(safe_component(row[c]) for c in columns)
+        name = safe_component(f"{name}_{source.stem}{source.suffix}".replace(" ", "_").lower())
+        targets.append(out / name)
+    check_outputs(targets, overwrite, confirm_overwrite, inputs=[source, student_list])
+    for target in targets:
+        atomic_write(target, lambda temp: shutil.copyfile(source, temp))
+    log(f"Copy & rename: {len(targets)} files written.")
+    return targets
 
-        # Find files that match
-        id = row[1].iloc[id_col]
-        matches = glob.glob(f"*{id}*", root_dir=input_folder)
 
-        if not matches:
-            missing_students.append(id)
-
-        for file in matches:
-            if move:
-                shutil.move(input_folder / file, output_folder / file)
-            else:
-                shutil.copyfile(input_folder / file, output_folder / file)
-
-    return missing_students
+def filesorter(student_list, input_folder, sort_cols, output_dir=None, move=False,
+               id_col=0, *, overwrite=False, confirm_overwrite=None, log=print):
+    df = _students(student_list)
+    folder = Path(input_folder)
+    if not folder.is_dir():
+        raise FileNotFoundError(f"Input folder not found: {folder}")
+    out = Path(output_dir) if output_dir else folder
+    columns = [_column(df, c) for c in (sort_cols or [id_col])]
+    id_column = _column(df, id_col)
+    identifiers = [safe_component(v) for v in df[id_column]]
+    if len({v.casefold() for v in identifiers}) != len(identifiers):
+        raise ValueError("Student CSV contains duplicate IDs.")
+    # Snapshot source files before creating any directories or moving files.
+    files = sorted(p for p in folder.iterdir() if p.is_file())
+    plan = []
+    matched = set()
+    destinations = [out.joinpath(*(safe_component(row[c]) for c in columns))
+                    for _, row in df.iterrows()]
+    for source in files:
+        owners = [i for i, identifier in enumerate(identifiers) if matches_identifier(source, identifier)]
+        if len(owners) > 1:
+            raise ValueError(f"File matches multiple student IDs: {source.name}")
+        if owners:
+            i = owners[0]
+            matched.add(i)
+            plan.append((source, destinations[i] / source.name))
+    check_outputs([target for _, target in plan], overwrite, confirm_overwrite,
+                  inputs=[student_list] + [source for source, _ in plan])
+    for source, target in plan:
+        atomic_write(target, lambda temp: shutil.copyfile(source, temp))
+        if move:
+            source.unlink()  # Delete only after the destination was written successfully.
+    missing = [identifier for i, identifier in enumerate(identifiers) if i not in matched]
+    log(f"Sort: {len(plan)} files {'moved' if move else 'copied'}; {len(missing)} students without files.")
+    if missing:
+        log("Missing IDs: " + ", ".join(missing))
+    return missing

@@ -5,6 +5,8 @@ from pathlib import Path
 import pandas as pd
 from pypdf import PdfReader
 
+from src.safety import atomic_write, check_outputs
+
 
 def load_config(config_path: str) -> dict:
     with open(config_path, "r", encoding="utf-8") as f:
@@ -32,19 +34,13 @@ def get_pdf_form_data(pdf_path: str) -> dict:
     """
     data = {}
 
-    try:
-        reader = PdfReader(pdf_path)
-        fields = reader.get_fields()
-
-        if not fields:
-            return data
-
-        for field_name, field_info in fields.items():
-            value = field_info.get("/V", "")
-            data[field_name] = normalize_pdf_value(value)
-
-    except Exception as e:
-        print(f"Error reading {pdf_path}: {e}")
+    reader = PdfReader(pdf_path)
+    fields = reader.get_fields()
+    if not fields:
+        raise ValueError(f"No form fields found in {pdf_path}")
+    for field_name, field_info in fields.items():
+        value = field_info.get("/V", "")
+        data[field_name] = normalize_pdf_value(value)
 
     return data
 
@@ -60,12 +56,13 @@ def collect_pdf_files(input_path: str) -> list[str]:
         return [str(p)]
 
     if p.is_dir():
-        return sorted(str(f) for f in p.glob("*.pdf"))
+        return sorted(str(f) for f in p.iterdir() if f.is_file() and f.suffix.lower() == ".pdf")
 
     raise FileNotFoundError(f"Input path not found or not valid: {input_path}")
 
 
-def build_output_rows(pdf_files: list[str], fields_to_extract: list, include_all_fields: bool = False) -> list[dict]:
+def build_output_rows(pdf_files: list[str], fields_to_extract: list, include_all_fields: bool = False,
+                      log=print) -> list[dict]:
     """
     Extract data from each PDF and return a list of rows for Excel.
     fields_to_extract can be either:
@@ -75,29 +72,29 @@ def build_output_rows(pdf_files: list[str], fields_to_extract: list, include_all
     rows = []
 
     for pdf_file in pdf_files:
-        print(f"Processing: {pdf_file}")
+        log(f"Processing: {pdf_file}")
         pdf_data = get_pdf_form_data(pdf_file)
 
         row = {
             "source_file": os.path.basename(pdf_file)
         }
 
-        if include_all_fields:
+        if include_all_fields or not fields_to_extract:
             for k, v in pdf_data.items():
+                if k == "source_file":
+                    raise ValueError("PDF field name 'source_file' conflicts with the provenance column.")
                 row[k] = v
-        else:
-            for field in fields_to_extract:
-                if isinstance(field, str):
-                    row[field] = pdf_data.get(field, "")
-                elif isinstance(field, dict):
-                    pdf_name = field.get("pdf_name")
-                    column_name = field.get("column_name", pdf_name)
-                    row[column_name] = pdf_data.get(pdf_name, "")
-                else:
-                    raise ValueError(
-                        "Each item in 'fields_to_extract' must be either a string "
-                        "or an object with 'pdf_name' and optional 'column_name'."
-                    )
+        for field in fields_to_extract:
+            if isinstance(field, str):
+                pdf_name = column_name = field
+            elif isinstance(field, dict):
+                pdf_name = field.get("pdf_name")
+                column_name = field.get("column_name", pdf_name)
+            else:
+                raise ValueError("Fields must be names or objects with 'pdf_name' and optional 'column_name'.")
+            if not pdf_name or not column_name or column_name == "source_file":
+                raise ValueError("Invalid or reserved output field name.")
+            row[column_name] = pdf_data.get(pdf_name, "")
 
         rows.append(row)
 
@@ -126,7 +123,8 @@ def main():
     )
 
     df = pd.DataFrame(rows)
-    df.to_excel(output_excel, index=False)
+    check_outputs([output_excel], inputs=pdf_files)
+    atomic_write(output_excel, lambda temp: df.to_excel(temp, index=False))
 
     print(f"\nDone. Data saved to: {output_excel}")
 

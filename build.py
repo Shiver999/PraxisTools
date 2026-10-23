@@ -25,6 +25,8 @@ def main() -> None:
         "--workpath", os.path.join(HERE, "build"),
         "--specpath", os.path.join(HERE, "build"),
         "--paths", HERE,
+        # keyring discovers native backends through package metadata/entry points.
+        "--collect-all", "keyring",
         # Bundle our local packages explicitly
         "--hidden-import", "src",
         "--hidden-import", "src.quercus_course",

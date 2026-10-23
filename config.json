@@ -1,6 +1,6 @@
 {
-  "input_path": "/Users/rogercarrick/Downloads/Rubrics",
-  "output_excel": "/Users/rogercarrick/Downloads/Rubrics/extracted_form_data.xlsx",
+  "input_path": "rubrics",
+  "output_excel": "output/extracted_form_data.xlsx",
   "include_all_fields": true,
   "fields_to_extract": [
     "FirstName",
