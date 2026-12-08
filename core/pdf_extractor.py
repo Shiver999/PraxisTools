@@ -101,6 +101,16 @@ def build_output_rows(pdf_files: list[str], fields_to_extract: list, include_all
     return rows
 
 
+def write_workbook(path, rows):
+    with pd.ExcelWriter(path, engine="openpyxl") as writer:
+        pd.DataFrame(rows).to_excel(writer, index=False)
+        # Excel must preserve form text, including formula-like values and error codes.
+        for row in writer.sheets["Sheet1"].iter_rows():
+            for cell in row:
+                if cell.data_type in {"f", "e"}:
+                    cell.data_type = "s"
+
+
 def main():
     config_path = "config.json"
     config = load_config(config_path)
@@ -122,9 +132,8 @@ def main():
         include_all_fields=include_all_fields
     )
 
-    df = pd.DataFrame(rows)
     check_outputs([output_excel], inputs=pdf_files)
-    atomic_write(output_excel, lambda temp: df.to_excel(temp, index=False))
+    atomic_write(output_excel, lambda temp: write_workbook(temp, rows))
 
     print(f"\nDone. Data saved to: {output_excel}")
 

@@ -325,7 +325,18 @@ def compute_team_capacities(n: int, allowed_sizes: List[int]) -> TeamPlan:
 
 
 def make_block_label(block_key: Tuple[Any, ...]) -> str:
-    return "-".join(str(v) for v in block_key)
+    if len(block_key) == 1:
+        return str(block_key[0])
+    return "-".join(str(v).replace("%", "%25").replace("-", "%2D") for v in block_key)
+
+
+def force_team_number(label: str, block_key: Tuple[Any, ...]) -> Optional[int]:
+    block_label, separator, number = label.rpartition("-T")
+    # Older exceptions use unescaped labels. The student ID determines the block.
+    labels = {make_block_label(block_key), "-".join(str(v) for v in block_key)}
+    if separator and block_label in labels and number.isdecimal():
+        return int(number)
+    return None
 
 
 # ----------------------------
@@ -532,18 +543,13 @@ def solve_block(
         for _, r in df_force.iterrows():
             a = normalize_str(r["student_a"])
             tl = r["team_label"].strip()
-            if not tl:
-                continue
-            if not tl.startswith(f"{block_label}-T"):
-                continue
             if a not in student_lookup:
                 continue
 
-            try:
-                team_num = int(tl.split("-T")[-1])
-                t_index = team_num - 1
-            except Exception:
-                raise ValueError(f"Invalid team_label in exceptions.csv: '{tl}'")
+            team_num = force_team_number(tl, block_key)
+            if team_num is None:
+                continue
+            t_index = team_num - 1
 
             if not (0 <= t_index < num_teams):
                 raise ValueError(f"force_team target out of range for block {block_label}: '{tl}'")
@@ -1186,8 +1192,7 @@ def run(cfg: Dict[str, Any], log=print, *, overwrite=False, confirm_overwrite=No
         block_a = tuple(df.loc[a, c] for c in block_cols)
         if exception["type"] == "force_team":
             label = str(exception["team_label"])
-            expected_prefix = make_block_label(block_a) + "-T"
-            if not label.startswith(expected_prefix) or not label[len(expected_prefix):].isdigit():
+            if force_team_number(label, block_a) is None:
                 raise ValueError(f"force_team label does not target the student's block: {label!r}")
         else:
             b = lookup[normalize_str(refs[1])]
@@ -1204,11 +1209,16 @@ def run(cfg: Dict[str, Any], log=print, *, overwrite=False, confirm_overwrite=No
     log("Soft objectives: " + ("normalized priorities (relative preferences, not guarantees)."
                               if cfg.get("normalize_objectives", False) else "legacy raw-score weights."))
     results = []
+    block_labels = set()
     for block_key, df_block in df.groupby(block_cols, sort=True):
         if not isinstance(block_key, tuple):
             block_key = (block_key,)
         df_block = df_block.reset_index(drop=True)
-        log(f"Solving block {make_block_label(block_key)}: {len(df_block)} students.")
+        label = make_block_label(block_key)
+        if label in block_labels:
+            raise ValueError(f"Distinct solver blocks share the label {label!r}. Use consistent types in block columns.")
+        block_labels.add(label)
+        log(f"Solving block {label}: {len(df_block)} students.")
         solved = solve_block(df_block, cfg, df_ex, block_key)
         results.append(solved)
 

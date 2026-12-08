@@ -873,7 +873,7 @@ class App:
                 include_all_fields=include_all, log=self._queue_log,
             )
             check_outputs([out], confirm_overwrite=self._confirm_overwrite, inputs=pdf_files)
-            atomic_write(out, lambda temp: pd.DataFrame(rows).to_excel(temp, index=False))
+            atomic_write(out, lambda temp: pdf_extractor.write_workbook(temp, rows))
             self._queue_log(f"Saved {len(rows)} PDF records to {out}")
 
         self._run(job)

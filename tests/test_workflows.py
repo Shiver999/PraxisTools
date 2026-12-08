@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 
 import pandas as pd
 import requests
+from openpyxl import load_workbook
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import (ArrayObject, DictionaryObject, FloatObject, NameObject,
                            TextStringObject)
@@ -203,6 +204,16 @@ class PdfTests(TempTest):
         rows = pdf_extractor.build_output_rows([str(self.template)], [{'pdf_name':'Name', 'column_name':'Student'}], True, log=self.logs.append)
         self.assertEqual(rows[0]['Student'], 'original')
         self.assertIn('Feedback', rows[0])
+
+    def test_pdf_export_preserves_literal_text(self):
+        output = self.root / 'export.xlsx'
+        rows = [{'=Heading': '=1+1', 'Feedback': '#N/A'}]
+        pdf_extractor.write_workbook(output, rows)
+        with output.open('rb') as stream:
+            workbook = load_workbook(stream)
+            for address, expected in {'A1': '=Heading', 'A2': '=1+1', 'B2': '#N/A'}.items():
+                cell = workbook.active[address]
+                self.assertEqual((cell.value, cell.data_type), (expected, 's'))
 
     def test_nonfillable_and_corrupt_pdf_fail_explicitly(self):
         writer = PdfWriter(); writer.add_blank_page(width=100, height=100)
@@ -521,8 +532,24 @@ class TeamTests(TempTest):
         with patch('core.team_builder.run') as run:
             team_builder.main(str(path))
         resolved = run.call_args.args[0]
-        self.assertEqual(resolved['input_excel'], str(self.root/'students.xlsx'))
-        self.assertEqual(resolved['exceptions']['csv_path'], str(self.root/'exceptions.csv'))
+        base = self.root.resolve()
+        self.assertEqual(Path(resolved['input_excel']), base / 'students.xlsx')
+        self.assertEqual(Path(resolved['output_excel']), base / 'output.xlsx')
+        self.assertEqual(Path(resolved['exceptions']['csv_path']), base / 'exceptions.csv')
+
+    def test_multi_column_blocks_have_distinct_labels_and_accept_legacy_exceptions(self):
+        cfg = self.config()
+        cfg['block_cols'] = ['Block', 'Section']
+        pd.DataFrame({'id': list('abcdefghijklmnop'), 'Block': ['A-B'] * 8 + ['A'] * 8,
+                      'Section': ['C'] * 8 + ['B-C'] * 8}).to_excel(cfg['input_excel'], index=False)
+        path = self.csv({'type': ['force_team'] * 4, 'student_a': ['a', 'b', 'i', 'j'],
+                         'team_label': ['A-B-C-T01', 'A-B-C-T02', 'A-B%2DC-T01', 'A-B%2DC-T02']},
+                        'exceptions.csv')
+        cfg['exceptions'] = {'enabled': True, 'csv_path': str(path)}
+        team_builder.run(cfg, log=self.logs.append)
+        assignments = pd.read_excel(cfg['output_excel'], sheet_name='Assignments').set_index('id')
+        self.assertEqual(assignments.loc[['a', 'b', 'i', 'j'], 'team_label'].tolist(),
+                         ['A%2DB-C-T01', 'A%2DB-C-T02', 'A-B%2DC-T01', 'A-B%2DC-T02'])
 
 
 class GuiTests(TempTest):
