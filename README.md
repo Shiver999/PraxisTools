@@ -1,6 +1,6 @@
 # Praxis Toolbox
 
-A Tkinter desktop application for seven teaching workflows:
+A Tkinter desktop application for eight teaching workflows:
 
 | Tab | Workflow |
 |---|---|
@@ -11,6 +11,7 @@ A Tkinter desktop application for seven teaching workflows:
 | PDF → Excel | Extract fillable-PDF fields into a workbook |
 | Excel → PDF | Fill rubric templates once per spreadsheet row |
 | Team Builder | Form teams using OR-Tools CP-SAT constraints and objectives |
+| Seating Planner | Assign teams to tables in MY 150 and export the seating list |
 
 ## Setup
 
@@ -311,6 +312,32 @@ These noninteractive entry points refuse existing output files rather than promp
 The legacy `cheesegrader.py` CLI uses `config.yml` and prompts before uploads,
 overwrites, and moves. Prefer the `QUERCUS_API_TOKEN` environment variable over
 putting credentials into this tracked configuration file.
+
+### Seating Planner
+
+1. Select the Team Builder workbook and load it with the room configuration. The
+   `Assignments` sheet supplies one student per row, grouped by `team_label`.
+2. To restrict a team, select it, choose the first and last allowed rows, and
+   click **Set range**. Choose A–H to clear the restriction.
+3. Click **Randomize seating**. Select a table on the map to see its capacity
+   and occupants, or select a team in the list to see its full assignment.
+4. Click **Export Excel** for one row per team with its main and overflow tables.
+   Unseated teams stay in the list and are marked **Unseated**.
+
+The supplied `seating_config.json` follows the MY 150 plan, with row A nearest the
+video wall and table numbers increasing left to right across the aisles. Copy the
+file to customize names, ordinary seats (`seats`), excluded tables (`excluded`),
+and reserved overflow tables (`overflow`). Keep each section in physical order.
+Section boundaries are aisles. The marked `wheelchair_spaces` are recorded on
+the relevant tables. Set `wheelchair_seats` to the number of those spaces to
+count toward capacity for a given session. The default counts ordinary chairs
+and leaves overflow designations unset.
+
+The planner seats as many teams as possible and then favors seating five-person
+teams together. Four-person teams can use five-seat tables, and five-person teams
+can use larger tables. A five-person team can also use a four-seat table and one
+seat at an immediately neighboring overflow table in the same aisle section.
+Overflow tables can serve multiple teams within their configured capacity.
 
 ## Tests
 

@@ -39,6 +39,7 @@ from src.safety import atomic_write, check_outputs               # noqa: E402
 from app.priority import ObjectiveList, PriorityControl           # noqa: E402
 from core.objectives import weight_value                          # noqa: E402
 from app.credentials import load_api_key, save_api_key             # noqa: E402
+from app.seating import SeatingTab                                 # noqa: E402
 from app.custom_rules import CustomRulesEditor                     # noqa: E402
 
 
@@ -195,6 +196,7 @@ class App:
         self.tab_pdf2excel = self._tab_pdf2excel()
         self.tab_excel2pdf = self._tab_excel2pdf()
         self.tab_teams = self._tab_teams()
+        self.seating = SeatingTab(self)
 
     def _new_tab(self, title):
         tab = ttk.Frame(self.notebook, padding=10)
@@ -958,6 +960,10 @@ class App:
                     self._busy = False
                     for btn in self._run_buttons:
                         btn.configure(state="normal")
+                elif kind == "seating_loaded":
+                    self.seating.loaded(*payload)
+                elif kind == "seating_plan":
+                    self.seating.planned(payload)
                 elif kind == "team_columns":
                     path, sheet, columns = payload
                     if path == self.tm_input.get().strip() and sheet == self.tm_sheet.get().strip():
