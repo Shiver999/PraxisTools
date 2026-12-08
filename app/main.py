@@ -148,6 +148,9 @@ class App:
     def __init__(self, root: tk.Tk):
         self.root = root
         root.title("Praxis Toolbox")
+        if sys.platform != "darwin":
+            icon = tk.PhotoImage(master=root, file=str(Path(ROOT) / "assets" / "praxis-clipboard.png"))
+            root.iconphoto(True, icon, icon.subsample(8))
         root.geometry("920x660")
         root.minsize(760, 520)
 

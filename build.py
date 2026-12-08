@@ -27,6 +27,7 @@ def main() -> None:
         "--paths", HERE,
         "--add-data", os.path.join(HERE, "seating_config.json") + ":.",
         "--add-data", os.path.join(HERE, "assets", "my150-floor-plan.png") + ":assets",
+        "--add-data", os.path.join(HERE, "assets", "praxis-clipboard.png") + ":assets",
         # keyring discovers native backends through package metadata/entry points.
         "--collect-all", "keyring",
         # Bundle our local packages explicitly
@@ -39,6 +40,9 @@ def main() -> None:
         "--hidden-import", "core.pdf_filler",
         "--hidden-import", "core.team_builder",
     ]
+    icon_extension = {"win32": "ico", "darwin": "icns"}.get(sys.platform)
+    if icon_extension:
+        cmd.extend(["--icon", os.path.join(HERE, "assets", f"praxis-clipboard.{icon_extension}")])
     if sys.platform == "win32":
         # OR-Tools preloads its Windows DLLs from ortools/.libs at runtime.
         cmd.extend(["--collect-binaries", "ortools"])

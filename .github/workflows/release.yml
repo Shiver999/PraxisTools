@@ -1,4 +1,4 @@
-name: Package and publish v0.1.1
+name: Package and publish v0.1.2
 on:
   push:
     branches: [master]
@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: praxis-release-v0.1.1
+  group: praxis-release-v0.1.2
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: v0.1.1
+  RELEASE_TAG: v0.1.2
 
 permissions:
   contents: read
@@ -37,7 +37,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:
-      ZIP_NAME: PraxisToolbox-v0.1.1-${{ matrix.platform }}.zip
+      ZIP_NAME: PraxisToolbox-v0.1.2-${{ matrix.platform }}.zip
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -111,9 +111,7 @@ jobs:
           done
           gh release create "$RELEASE_TAG" "${files[@]}" \
             --target "$GITHUB_SHA" --title "Praxis Toolbox $RELEASE_TAG" --notes-file - <<'NOTES'
-          - Quercus Upload now lets you browse for and manage multiple attachment folders.
-          - Seating Planner now lets you edit and save table settings in the app and view assignments over the MY 150 floor plan.
-          - The Copy & Rename and Sort Files tabs have been removed. The legacy command-line tools are still available.
+          Praxis Toolbox now uses the custom Praxis Clipboard app icon on Windows, macOS, and Linux.
 
           | Platform | Open after extracting the ZIP |
           | --- | --- |
