@@ -1,4 +1,4 @@
-name: Package and publish v0.1.0
+name: Package and publish v0.1.1
 on:
   push:
     branches: [master]
@@ -7,18 +7,23 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: praxis-release-v0.1.0
+  group: praxis-release-v0.1.1
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: v0.1.0
+  RELEASE_TAG: v0.1.1
 
 permissions:
   contents: read
 
 jobs:
+  regression:
+    name: Verify regression suite
+    uses: ./.github/workflows/tests.yml
+
   package:
     name: Package and launch (${{ matrix.platform }})
+    needs: regression
     strategy:
       fail-fast: false
       matrix:
@@ -32,7 +37,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:
-      ZIP_NAME: PraxisToolbox-v0.1.0-${{ matrix.platform }}.zip
+      ZIP_NAME: PraxisToolbox-v0.1.1-${{ matrix.platform }}.zip
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -106,7 +111,9 @@ jobs:
           done
           gh release create "$RELEASE_TAG" "${files[@]}" \
             --target "$GITHUB_SHA" --title "Praxis Toolbox $RELEASE_TAG" --notes-file - <<'NOTES'
-          Portable desktop builds with the MY 150 Seating Planner.
+          - Quercus Upload now lets you browse for and manage multiple attachment folders.
+          - Seating Planner now lets you edit and save table settings in the app and view assignments over the MY 150 floor plan.
+          - The Copy & Rename and Sort Files tabs have been removed. The legacy command-line tools are still available.
 
           | Platform | Open after extracting the ZIP |
           | --- | --- |

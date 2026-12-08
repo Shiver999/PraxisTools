@@ -1,13 +1,11 @@
 # Praxis Toolbox
 
-A Tkinter desktop application for eight teaching workflows:
+A Tkinter desktop application for six teaching workflows:
 
 | Tab | Workflow |
 |---|---|
 | Quercus Upload | Preview and upload assignment grades and PDF feedback |
 | Student List | Download the complete course roster to CSV |
-| Copy & Rename | Copy one template file per student |
-| Sort Files | Copy or move files into student/section folders |
 | PDF → Excel | Extract fillable-PDF fields into a workbook |
 | Excel → PDF | Fill rubric templates once per spreadsheet row |
 | Team Builder | Form teams using OR-Tools CP-SAT constraints and objectives |
@@ -100,7 +98,8 @@ members and updates each member's grade/comments individually.
 
 - Grades must be finite, non-negative numbers. Extra-credit grades are allowed.
 - **Files only** leaves grades unchanged; its CSV needs only `id`.
-- Additional upload folders: one folder per line. Each folder must contain
+- Use **Browse…** under Additional upload folders to add each folder. Select entries
+  and click **Remove** to take them off the list. Each folder must contain
   **exactly one PDF per requested student/group**, searched recursively.
 - PDF filenames must start with the literal ID/group name, followed by the end of
   the stem or a non-alphanumeric delimiter: `student001.pdf`,
@@ -115,23 +114,6 @@ members and updates each member's grade/comments individually.
 Downloads all roster pages to `<output_folder>/<course_id>_student_list.csv`.
 Columns include `sis_user_id`, numeric Canvas `id`, `integration_id`, `name`,
 `sortable_name`, `fname`, and `lname`. Some API fields may be blank.
-
-### Copy & Rename
-
-Select a student CSV, an input template, an output folder, and comma-separated
-zero-based column positions or column names (e.g. `0,1` or `sis_user_id,lname`).
-Blank columns means the first column. Names are joined with underscores, followed
-by the original template filename, lowercased with spaces replaced by underscores.
-CSV identifiers are read as text to preserve leading zeroes.
-
-### Sort Files
-
-Select the CSV, input/output folders, naming columns, and ID-column position.
-Naming columns become nested directories; blank means a directory per ID.
-Source files are matched non-recursively by literal IDs bounded by
-non-alphanumeric delimiters. A file matching more than one student is rejected.
-The log reports students without files. **Move** requires confirmation and deletes
-each source only after its destination has been written successfully.
 
 ### PDF → Excel
 
@@ -315,8 +297,8 @@ putting credentials into this tracked configuration file.
 
 ### Seating Planner
 
-1. Select the Team Builder workbook and load it with the room configuration. The
-   `Assignments` sheet supplies one student per row, grouped by `team_label`.
+1. Select and load the Team Builder workbook. The `Assignments` sheet supplies
+   one student per row, grouped by `team_label`.
 2. To restrict a team, select it, choose the first and last allowed rows, and
    click **Set range**. Choose A–H to clear the restriction.
 3. Click **Randomize seating**. Select a table on the map to see its capacity
@@ -324,14 +306,12 @@ putting credentials into this tracked configuration file.
 4. Click **Export Excel** for one row per team with its main and overflow tables.
    Unseated teams stay in the list and are marked **Unseated**.
 
-The supplied `seating_config.json` follows the MY 150 plan, with row A nearest the
-video wall and table numbers increasing left to right across the aisles. Copy the
-file to customize names, ordinary seats (`seats`), excluded tables (`excluded`),
-and reserved overflow tables (`overflow`). Keep each section in physical order.
-Section boundaries are aisles. The marked `wheelchair_spaces` are recorded on
-the relevant tables. Set `wheelchair_seats` to the number of those spaces to
-count toward capacity for a given session. The default counts ordinary chairs
-and leaves overflow designations unset.
+Table labels and assignments appear over the MY 150 floor plan. Row A is
+nearest the video wall and table numbers increase left to right across the
+aisles. Use **Edit tables…** to change a table's name, ordinary seats, wheelchair
+spaces and how many count toward capacity, or to exclude the table or reserve it
+for overflow. **Save table** stores the changes on this computer. If a plan is
+already displayed, randomize again before exporting.
 
 The planner seats as many teams as possible and then favors seating five-person
 teams together. Four-person teams can use five-seat tables, and five-person teams

@@ -26,6 +26,7 @@ def main() -> None:
         "--specpath", os.path.join(HERE, "build"),
         "--paths", HERE,
         "--add-data", os.path.join(HERE, "seating_config.json") + ":.",
+        "--add-data", os.path.join(HERE, "assets", "my150-floor-plan.png") + ":assets",
         # keyring discovers native backends through package metadata/entry points.
         "--collect-all", "keyring",
         # Bundle our local packages explicitly

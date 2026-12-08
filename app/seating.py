@@ -1,6 +1,7 @@
 """Seating Planner tab for Praxis Toolbox."""
 
 import tkinter as tk
+from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, ttk
 
@@ -8,33 +9,36 @@ from core import seating_planner as planner
 
 
 class SeatingTab:
-    def __init__(self, app):
+    def __init__(self, app, room_settings):
         self.app = app
         self.frame = tab = app._new_tab("Seating Planner")
         tab.rowconfigure(4, weight=1)
         self.workbook = tk.StringVar(tab)
-        self.config = tk.StringVar(tab, value=str(planner.DEFAULT_ROOM))
+        self.room_settings = room_settings
+        self.floor_plan = tk.PhotoImage(master=tab, file=str(planner.ROOM_IMAGE))
+        self.selected_table = 0
         self.team = tk.StringVar(tab)
         self.first = tk.StringVar(tab, value="A")
         self.last = tk.StringVar(tab, value="H")
-        self.status = tk.StringVar(tab, value="Load a Team Builder workbook and room configuration.")
+        self.status = tk.StringVar(tab, value="Load a Team Builder workbook or edit the MY 150 tables.")
         self.detail = tk.StringVar(tab)
-        self.room = None
+        try:
+            self.room = planner.load_room(room_settings)
+        except FileNotFoundError:
+            self.room = planner.load_room(planner.DEFAULT_ROOM)
+        except (OSError, ValueError) as exc:
+            self.room = planner.load_room(planner.DEFAULT_ROOM)
+            self.status.set(f"Could not load saved tables. Using MY 150 defaults. {exc}")
         self.teams = ()
         self.placements = None
         self.ranges = {}
 
-        for row, label, var, extensions in (
-            (0, "Team workbook", self.workbook, [("Excel workbooks", "*.xlsx")]),
-            (1, "Room config", self.config, [("Room configuration", "*.json")]),
-        ):
-            entry = app._field(tab, row, label, var,
-                               browse=lambda v=var, f=extensions: self._browse(v, f))
-            entry.configure(state="readonly")
+        entry = app._field(tab, 0, "Team workbook", self.workbook, browse=self._browse)
+        entry.configure(state="readonly")
 
         controls = ttk.Frame(tab)
-        controls.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(4, 4))
-        for label, command in (("Load workbook and room", self._load),
+        controls.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(4, 4))
+        for label, command in (("Load workbook", self._load), ("Edit tables…", self._edit_tables),
                                ("Randomize seating", self._randomize), ("Export Excel", self._export)):
             self._button(controls, label, command)
 
@@ -56,11 +60,15 @@ class SeatingTab:
         body.rowconfigure(0, weight=1)
         diagram = ttk.Frame(body)
         diagram.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        self.canvas = tk.Canvas(diagram, width=450, height=180, bg="white", highlightthickness=1)
-        scrollbar = ttk.Scrollbar(diagram, command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y")
-        self.canvas.pack(side="left", fill="both", expand=True)
+        self.canvas = tk.Canvas(diagram, width=420, height=180, bg="white", highlightthickness=1)
+        diagram.columnconfigure(0, weight=1)
+        diagram.rowconfigure(0, weight=1)
+        vertical = ttk.Scrollbar(diagram, command=self.canvas.yview)
+        horizontal = ttk.Scrollbar(diagram, orient="horizontal", command=self.canvas.xview)
+        self.canvas.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
         self.canvas.bind("<Configure>", self._draw)
 
         roster = ttk.Frame(body)
@@ -83,19 +91,17 @@ class SeatingTab:
         button.pack(side="left", padx=(0, 6))
         self.app._run_buttons.append(button)
 
-    def _browse(self, variable, filetypes):
+    def _browse(self):
         if self.app._busy:
             return
-        path = filedialog.askopenfilename(parent=self.app.root, filetypes=filetypes)
-        if path and path != variable.get():
-            variable.set(path)
-            if variable is self.workbook:
-                self.ranges.clear()
+        path = filedialog.askopenfilename(parent=self.app.root, filetypes=[("Excel workbooks", "*.xlsx")])
+        if path and path != self.workbook.get():
+            self.workbook.set(path)
+            self.ranges.clear()
             self._clear_loaded()
-            self.status.set("Load the selected workbook and room.")
+            self.status.set("Load the selected workbook.")
 
     def _clear_loaded(self):
-        self.room = None
         self.teams = ()
         self.placements = None
         self.team_choices.configure(values=())
@@ -104,23 +110,22 @@ class SeatingTab:
 
     def _load(self):
         workbook = Path(self.app._required(self.workbook.get(), "Team workbook"))
-        config = Path(self.app._required(self.config.get(), "Room config"))
         self._clear_loaded()
-        self.status.set("Loading workbook and room. Check the log if loading fails.")
+        self.status.set("Loading the workbook. Check the log if loading fails.")
 
         def job():
-            self.app.q.put(("seating_loaded", (planner.load_room(config), planner.load_teams(workbook))))
+            self.app.q.put(("seating_loaded", planner.load_teams(workbook)))
 
         self.app._run(job)
 
-    def loaded(self, room, teams):
-        self.room, self.teams = room, teams
+    def loaded(self, teams):
+        self.teams = teams
         self.ranges = {team.name: self.ranges[team.name] for team in teams if team.name in self.ranges}
         self.placements = None
         self.team_choices.configure(values=[team.name for team in teams])
         self.team.set(teams[0].name)
         self._show_range()
-        self.status.set(f"{room.name} · {len(teams)} teams loaded")
+        self.status.set(f"{self.room.name} · {len(teams)} teams loaded")
         self._refresh()
 
     def _show_range(self, _event=None):
@@ -142,8 +147,8 @@ class SeatingTab:
         self._refresh()
 
     def _randomize(self):
-        if self.room is None:
-            raise ValueError("Load the workbook and room first.")
+        if not self.teams:
+            raise ValueError("Load the workbook first.")
         room, teams, ranges = self.room, self.teams, self.ranges.copy()
 
         def job():
@@ -165,7 +170,7 @@ class SeatingTab:
         if not path:
             return
         placements = self.placements
-        inputs = (self.workbook.get(), self.config.get())
+        inputs = (self.workbook.get(),)
 
         def job():
             planner.export(path, placements, inputs=inputs, confirm_overwrite=self.app._confirm_overwrite)
@@ -187,38 +192,107 @@ class SeatingTab:
             name, main, overflow = self.results.item(selected[0], "values")
             self.detail.set(f"{name} · {main}" + (f" + {overflow}" if overflow else ""))
 
+    def _edit_tables(self):
+        dialog = tk.Toplevel(self.frame)
+        dialog.title("Edit MY 150 tables")
+        dialog.transient(self.app.root)
+        form = ttk.Frame(dialog, padding=12)
+        form.pack(fill="both", expand=True)
+        tables = ttk.Combobox(form, state="readonly", width=24)
+        ttk.Label(form, text="Table").grid(row=0, column=0, sticky="w")
+        tables.grid(row=0, column=1, sticky="ew")
+        values = {key: tk.StringVar(dialog) for key in ("name", "seats", "spaces", "wheelchair")}
+        for row, (key, label) in enumerate((
+            ("name", "Table name"), ("seats", "Ordinary seats"), ("spaces", "Wheelchair spaces"),
+            ("wheelchair", "Wheelchair spaces counted as seats"),
+        ), 1):
+            ttk.Label(form, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
+            ttk.Entry(form, textvariable=values[key]).grid(row=row, column=1, sticky="ew", pady=4)
+        excluded = tk.BooleanVar(dialog)
+        overflow = tk.BooleanVar(dialog)
+        ttk.Checkbutton(form, text="Exclude from seating", variable=excluded).grid(row=5, column=0, sticky="w")
+        ttk.Checkbutton(form, text="Reserve for overflow", variable=overflow).grid(row=6, column=0, sticky="w")
+        status = tk.StringVar(dialog)
+        ttk.Label(form, textvariable=status, wraplength=390).grid(row=7, column=0, columnspan=2, sticky="w")
+
+        def select(index):
+            table = self.room.tables[index]
+            tables.configure(values=[item.name for item in self.room.tables])
+            tables.current(index)
+            values["name"].set(table.name)
+            values["seats"].set(str(table.seats - table.wheelchair_seats))
+            values["spaces"].set(str(table.wheelchair_spaces))
+            values["wheelchair"].set(str(table.wheelchair_seats))
+            excluded.set(table.excluded)
+            overflow.set(table.overflow)
+            status.set("")
+
+        def save():
+            index = tables.current()
+            try:
+                seats, spaces, wheelchair = (int(values[key].get()) for key in ("seats", "spaces", "wheelchair"))
+                self._save_table(index, name=values["name"].get(), seats=seats + wheelchair,
+                                 wheelchair_spaces=spaces, wheelchair_seats=wheelchair,
+                                 excluded=excluded.get(), overflow=overflow.get())
+            except (OSError, ValueError) as exc:
+                status.set(str(exc))
+                return
+            select(index)
+            status.set(f"{self.room.tables[index].name} saved.")
+
+        tables.bind("<<ComboboxSelected>>", lambda _: select(tables.current()))
+        ttk.Button(form, text="Save table", command=save).grid(row=8, column=0, sticky="w", pady=(8, 0))
+        ttk.Button(form, text="Close", command=dialog.destroy).grid(row=8, column=1, sticky="e", pady=(8, 0))
+        select(self.selected_table)
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        dialog.grab_set()
+        tables.focus_set()
+
+    def _save_table(self, index, **changes):
+        tables = list(self.room.tables)
+        tables[index] = replace(tables[index], **changes)
+        self.room = planner.save_room(self.room_settings, replace(self.room, tables=tuple(tables)))
+        self.selected_table = index
+        if self.placements is not None:
+            self.status.set("Table settings changed. Randomize again before exporting.")
+        else:
+            self.status.set(f"{self.room.name} · {self.room.tables[index].name} saved")
+        self.placements = None
+        self._refresh()
+
+    def _select_table(self, index, detail):
+        self.selected_table = index
+        self.detail.set(detail)
+
     def _draw(self, _event=None):
         canvas = self.canvas
         canvas.delete("all")
-        if self.room is None:
-            return
-        tables = self.room.tables
-        width = max(table.x for table in tables) + 40
-        height = max(table.y for table in tables) + 32
-        scale = max(1, canvas.winfo_width() - 6) / width
-        canvas.configure(scrollregion=(0, 0, width * scale, max(height * scale, canvas.winfo_height())))
-        canvas.create_text(width * scale / 2, 12, text="Front · Video wall")
+        width, height = self.floor_plan.width(), self.floor_plan.height()
+        offset = max(0, (canvas.winfo_width() - width) // 2)
+        canvas.configure(scrollregion=(0, 0, width + 2 * offset, height))
+        canvas.create_image(offset, 0, image=self.floor_plan, anchor="nw", tags=("floor_plan",))
         occupants = {}
         for item in self.placements or ():
             for table in (item.main, item.overflow):
                 if table is not None:
                     occupants.setdefault(table, []).append(item.team.name)
-        for table in tables:
+        for index, table in enumerate(self.room.tables):
             names = occupants.get(table, [])
             color = ("#e2e8f0" if table.excluded or not table.seats else "#fde68a" if table.overflow
                      else "#bfdbfe" if names else "#f8fafc")
-            x, y = table.x * scale, table.y * scale
+            # The floor-plan crop starts 75 source pixels above the table coordinates.
+            x, y = offset + table.x / 2, (table.y + 75) / 2
             tag = f"table_{table.row}_{table.section}_{table.position}"
-            canvas.create_rectangle(x - 23 * scale, y - 20 * scale, x + 23 * scale, y + 20 * scale,
+            canvas.create_rectangle(x - 10, y - 8, x + 10, y + 8,
                                     fill=color, outline="#475569", tags=(tag,))
             caption = names[0] if len(names) == 1 else f"{len(names)} teams" if names else ""
             if len(caption) > 6:
                 caption = caption[:5] + "…"
             label = table.name if len(table.name) <= 6 else table.name[:5] + "…"
             text = f"{label}\n{caption}" if caption else label
-            canvas.create_text(x, y, text=text, justify="center", font=("TkDefaultFont", 7), tags=(tag,))
+            canvas.create_text(x, y, text=text, justify="center", font=("TkDefaultFont", -9), tags=(tag,))
             kind = "Excluded" if table.excluded else "Overflow" if table.overflow else "Main table"
             detail = f"{table.name} · Row {table.row} · {table.seats} seats · {kind}"
             if names:
                 detail += " · " + ", ".join(names)
-            canvas.tag_bind(tag, "<Button-1>", lambda _event, value=detail: self.detail.set(value))
+            canvas.tag_bind(tag, "<Button-1>", lambda _event, i=index, value=detail: self._select_table(i, value))

@@ -13,6 +13,7 @@ from ortools.sat.python import cp_model
 from src.safety import atomic_write, check_outputs
 
 DEFAULT_ROOM = Path(__file__).resolve().parent.parent / "seating_config.json"
+ROOM_IMAGE = DEFAULT_ROOM.parent / "assets" / "my150-floor-plan.png"
 ROWS = "ABCDEFGH"
 
 
@@ -27,6 +28,8 @@ class Table:
     overflow: bool
     x: int
     y: int
+    wheelchair_spaces: int = 0
+    wheelchair_seats: int = 0
 
 
 @dataclass(frozen=True)
@@ -56,7 +59,10 @@ def _integer(data, key, minimum=0):
 
 
 def load_room(path):
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return _parse_room(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+def _parse_room(data):
     if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
         raise ValueError("The room config requires a list of rows.")
     tables = []
@@ -88,10 +94,28 @@ def load_room(path):
                 if type(excluded) is not bool or type(overflow) is not bool:
                     raise ValueError(f"{name}: excluded and overflow must be true or false.")
                 tables.append(Table(name, letter, section_index, position, seats + wheelchair,
-                                    excluded, overflow, _integer(item, "x"), _integer(item, "y")))
+                                    excluded, overflow, _integer(item, "x"), _integer(item, "y"),
+                                    spaces, wheelchair))
     if not tables:
         raise ValueError("The room config contains no tables.")
     return Room(str(data.get("room", "Seating plan")), tuple(tables))
+
+
+def save_room(path, room):
+    rows = {}
+    for table in room.tables:
+        sections = rows.setdefault(table.row, [])
+        while len(sections) <= table.section:
+            sections.append([])
+        sections[table.section].append({
+            "name": table.name, "seats": table.seats - table.wheelchair_seats,
+            "wheelchair_spaces": table.wheelchair_spaces, "wheelchair_seats": table.wheelchair_seats,
+            "excluded": table.excluded, "overflow": table.overflow, "x": table.x, "y": table.y,
+        })
+    data = {"room": room.name, "rows": [{"row": label, "sections": sections} for label, sections in rows.items()]}
+    validated = _parse_room(data)
+    atomic_write(path, lambda temp: temp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8"))
+    return validated
 
 
 def load_teams(workbook):

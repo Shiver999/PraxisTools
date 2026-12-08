@@ -3,11 +3,10 @@
 Workflows implemented in `src/` and `core/`:
   1. Quercus Upload grades/files
   2. Quercus Download student list
-  3. Copy & rename an input file per student
-  4. Sort files into per-student folders
-  5. PDF form data -> Excel
-  6. Excel -> prefilled rubric PDFs
-  7. CP-SAT team builder
+  3. PDF form data -> Excel
+  4. Excel -> prefilled rubric PDFs
+  5. CP-SAT team builder
+  6. Seating planner
 
 Run from the project root with:  python app/main.py
 """
@@ -31,7 +30,7 @@ from tkinter import ttk, filedialog, messagebox
 
 import pandas as pd
 
-from src import QuercusCourse, copy_rename, filesorter          # noqa: E402
+from src import QuercusCourse          # noqa: E402
 from core import pdf_extractor                                   # noqa: E402
 from core import pdf_filler                                     # noqa: E402
 from core import team_builder                                   # noqa: E402
@@ -64,20 +63,6 @@ TEAM_HELP = {
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
-def parse_cols(text):
-    """Parse a comma/newline separated list of column indices or names."""
-    out = []
-    for tok in str(text).replace("\n", ",").split(","):
-        tok = tok.strip()
-        if not tok:
-            continue
-        try:
-            out.append(int(tok))
-        except ValueError:
-            out.append(tok)
-    return out
-
-
 def parse_csv_list(text):
     """Parse a comma/newline separated list of values into strings."""
     return [t.strip() for t in str(text).replace("\n", ",").split(",") if t.strip()]
@@ -191,12 +176,10 @@ class App:
 
         self.tab_upload = self._tab_upload()
         self.tab_students = self._tab_students()
-        self.tab_copy = self._tab_copy()
-        self.tab_sort = self._tab_sort()
         self.tab_pdf2excel = self._tab_pdf2excel()
         self.tab_excel2pdf = self._tab_excel2pdf()
         self.tab_teams = self._tab_teams()
-        self.seating = SeatingTab(self)
+        self.seating = SeatingTab(self, SETTINGS_FILE.with_name("seating-room.json"))
 
     def _new_tab(self, title):
         tab = ttk.Frame(self.notebook, padding=10)
@@ -311,11 +294,18 @@ class App:
             browse=lambda: self._pick_file(self.up_grade, "Grade CSV"),
         )
         self._check(tab, 4, "Files only (no grades)", self.up_files_only)
-        ttk.Label(tab, text="Additional upload paths (one per line):").grid(
-            row=5, column=0, sticky="w", pady=(10, 0)
-        )
-        self.up_paths = tk.Text(tab, width=62, height=4)
-        self.up_paths.grid(row=6, column=0, columnspan=3, sticky="we", pady=(0, 4))
+        ttk.Label(tab, text="Additional upload folders").grid(row=5, column=0, sticky="nw", pady=4)
+        folders = ttk.Frame(tab)
+        folders.grid(row=5, column=1, sticky="ew", pady=4)
+        self.up_paths = tk.Listbox(folders, height=3, exportselection=False, selectmode="extended")
+        scrollbar = ttk.Scrollbar(folders, command=self.up_paths.yview)
+        self.up_paths.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.up_paths.pack(side="left", fill="both", expand=True)
+        buttons = ttk.Frame(tab)
+        buttons.grid(row=5, column=2, sticky="n", padx=(6, 0), pady=4)
+        ttk.Button(buttons, text="Browse…", command=self._add_upload_folder).pack(fill="x")
+        ttk.Button(buttons, text="Remove", command=self._remove_upload_folders).pack(fill="x", pady=(4, 0))
         ttk.Checkbutton(tab, text="Remember API key securely in the system keyring",
                         variable=self.remember_api_key, command=self._remember_changed).grid(
                             row=7, column=0, columnspan=3, sticky="w", pady=4)
@@ -337,54 +327,6 @@ class App:
                         variable=self.remember_api_key, command=self._remember_changed).grid(
                             row=3, column=0, columnspan=3, sticky="w", pady=4)
         self._run_button(tab, self._do_students)
-        return tab
-
-    def _tab_copy(self):
-        tab = self._new_tab("Copy & Rename")
-        self.cp_students = tk.StringVar()
-        self.cp_input = tk.StringVar()
-        self.cp_outdir = tk.StringVar()
-        self.cp_cols = tk.StringVar()
-        self._field(
-            tab, 0, "Student CSV", self.cp_students,
-            browse=lambda: self._pick_file(self.cp_students, "Student CSV"),
-        )
-        self._field(
-            tab, 1, "Input file to copy", self.cp_input,
-            browse=lambda: self._pick_file(self.cp_input, "Input file"),
-        )
-        self._field(
-            tab, 2, "Output folder", self.cp_outdir,
-            browse=lambda: self._pick_dir(self.cp_outdir, "Output folder"),
-        )
-        self._field(tab, 3, "Name columns (idx or names)", self.cp_cols)
-        self._run_button(tab, self._do_copy)
-        return tab
-
-    def _tab_sort(self):
-        tab = self._new_tab("Sort Files")
-        self.so_students = tk.StringVar()
-        self.so_infolder = tk.StringVar()
-        self.so_outdir = tk.StringVar()
-        self.so_cols = tk.StringVar()
-        self.so_move = tk.BooleanVar(value=False)
-        self.so_idcol = tk.StringVar(value="0")
-        self._field(
-            tab, 0, "Student CSV", self.so_students,
-            browse=lambda: self._pick_file(self.so_students, "Student CSV"),
-        )
-        self._field(
-            tab, 1, "Input folder", self.so_infolder,
-            browse=lambda: self._pick_dir(self.so_infolder, "Input folder"),
-        )
-        self._field(
-            tab, 2, "Output folder", self.so_outdir,
-            browse=lambda: self._pick_dir(self.so_outdir, "Output folder"),
-        )
-        self._field(tab, 3, "Sort columns (idx or names)", self.so_cols)
-        self._field(tab, 4, "ID column index", self.so_idcol)
-        self._check(tab, 5, "Move (not copy) files", self.so_move)
-        self._run_button(tab, self._do_sort)
         return tab
 
     def _tab_pdf2excel(self):
@@ -791,12 +733,23 @@ class App:
         self._run(job)
 
     # --------------------------- Actions -------------------------------- #
+    def _add_upload_folder(self):
+        if self._busy:
+            return
+        existing = self.up_paths.get(0, "end")
+        options = {"initialdir": existing[-1]} if existing else {}
+        folder = filedialog.askdirectory(title="Additional upload folder", parent=self.root,
+                                         mustexist=True, **options)
+        if folder and Path(folder) not in map(Path, existing):
+            self.up_paths.insert("end", folder)
+
+    def _remove_upload_folders(self):
+        if not self._busy:
+            for index in reversed(self.up_paths.curselection()):
+                self.up_paths.delete(index)
+
     def _do_upload(self):
-        paths = [
-            Path(p.strip())
-            for p in self.up_paths.get("1.0", "end").splitlines()
-            if p.strip()
-        ]
+        paths = [Path(folder) for folder in self.up_paths.get(0, "end")]
         self._save_upload_fields()
         course_id = self._required(self.up_course.get(), "Course ID")
         token = self._required(self.up_auth.get(), "Auth key")
@@ -826,36 +779,6 @@ class App:
             check_outputs([out], confirm_overwrite=self._confirm_overwrite)
             atomic_write(out, lambda temp: df.to_csv(temp, index=False))
             self._queue_log(f"Saved {len(df)} students to {out}")
-
-        self._run(job)
-
-    def _do_copy(self):
-        students = Path(self._required(self.cp_students.get(), "Student CSV"))
-        source = Path(self._required(self.cp_input.get(), "Input file"))
-        outdir = Path(self._required(self.cp_outdir.get(), "Output folder"))
-        columns = parse_cols(self.cp_cols.get())
-        def job():
-            copy_rename(
-                students, source, outdir, columns,
-                confirm_overwrite=self._confirm_overwrite, log=self._queue_log,
-            )
-
-        self._run(job)
-
-    def _do_sort(self):
-        students = Path(self._required(self.so_students.get(), "Student CSV"))
-        infolder = Path(self._required(self.so_infolder.get(), "Input folder"))
-        outdir = Path(self._required(self.so_outdir.get(), "Output folder"))
-        columns = parse_cols(self.so_cols.get())
-        move = self.so_move.get()
-        id_col = int(self.so_idcol.get() or 0)
-        if move and not messagebox.askyesno("Move student files", "Source files will be removed after copying successfully. Continue?", parent=self.root):
-            return
-        def job():
-            filesorter(
-                students, infolder, columns, outdir, move, id_col,
-                confirm_overwrite=self._confirm_overwrite, log=self._queue_log,
-            )
 
         self._run(job)
 
@@ -961,7 +884,7 @@ class App:
                     for btn in self._run_buttons:
                         btn.configure(state="normal")
                 elif kind == "seating_loaded":
-                    self.seating.loaded(*payload)
+                    self.seating.loaded(payload)
                 elif kind == "seating_plan":
                     self.seating.planned(payload)
                 elif kind == "team_columns":
@@ -1005,6 +928,8 @@ def main():
         root.mainloop()
         if not app.seating.frame.winfo_viewable():
             raise RuntimeError("The packaged Seating Planner window did not open.")
+        if not app.seating.canvas.find_withtag("floor_plan"):
+            raise RuntimeError("The packaged Seating Planner did not render the floor plan.")
         root.destroy()
         Path(sys.argv[2]).write_text("Praxis Toolbox launched successfully\n", encoding="utf-8")
         return

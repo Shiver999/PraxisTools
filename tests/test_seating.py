@@ -125,9 +125,22 @@ class SeatingTabTests(unittest.TestCase):
             source = Path(folder) / "assignments.xlsx"
             output = Path(folder) / "seating.xlsx"
             pd.DataFrame({"team_label": ["Team 1"] * 4}).to_excel(source, sheet_name="Assignments", index=False)
-            with patch.object(App, "_restore_upload_fields"):
+            settings = Path(folder) / "settings.json"
+            with patch.object(App, "_restore_upload_fields"), patch("app.main.SETTINGS_FILE", settings):
                 app = App(root)
+            labels = {app.notebook.tab(item, "text") for item in app.notebook.tabs()}
+            self.assertNotIn("Copy & Rename", labels)
+            self.assertNotIn("Sort Files", labels)
+            with patch("app.main.filedialog.askdirectory", side_effect=["/rubrics", "/feedback", "/rubrics"]):
+                for _ in range(3):
+                    app._add_upload_folder()
+            self.assertEqual(app.up_paths.get(0, "end"), ("/rubrics", "/feedback"))
+            app.up_paths.selection_set(0)
+            app._remove_upload_folders()
+            self.assertEqual(app.up_paths.get(0, "end"), ("/feedback",))
             tab = app.seating
+            self.assertIsNotNone(tab.room)
+            self.assertTrue(tab.floor_plan.width())
             tab.workbook.set(str(source))
 
             def wait():
@@ -151,3 +164,17 @@ class SeatingTabTests(unittest.TestCase):
                 tab._export()
                 wait()
             self.assertTrue(output.is_file())
+
+            changed = {"name": "Front accessible", "seats": 6, "wheelchair_seats": 1,
+                       "overflow": True, "excluded": False}
+            tab._save_table(0, **changed)
+            self.assertIsNone(tab.placements)
+            self.assertTrue(tab.canvas.find_withtag("floor_plan"))
+            self.assertEqual(tab.canvas.type(tab.canvas.find_withtag("floor_plan")[0]), "image")
+            restored = seating.load_room(settings.with_name("seating-room.json"))
+            self.assertEqual(restored.tables[0].name, changed["name"])
+            self.assertEqual(restored.tables[0].seats, 6)
+            self.assertTrue(restored.tables[0].overflow)
+            with self.assertRaisesRegex(ValueError, "unique"):
+                tab._save_table(0, name=restored.tables[1].name)
+            self.assertEqual(seating.load_room(settings.with_name("seating-room.json")), restored)

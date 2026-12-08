@@ -619,17 +619,24 @@ class GuiTests(TempTest):
             ask.assert_called_once()
         self.assertEqual(answers,[False])
 
-    def test_copy_action_snapshots_all_fields_before_worker(self):
-        app = self.app(); values = {'cp_students':'students.csv','cp_input':'input.pdf','cp_outdir':'out','cp_cols':'id'}
-        for key,value in values.items():
-            setattr(app,key,Mock(get=Mock(return_value=value)))
-        jobs = []; app._run = jobs.append
-        app._do_copy()
-        for key in values:
-            getattr(app,key).get.side_effect = AssertionError('Tk variable read in worker')
-        with patch('app.main.copy_rename') as operation:
+    def test_upload_snapshots_browsed_folders_before_worker(self):
+        app = self.app()
+        app._save_upload_fields = Mock()
+        app.up_paths = Mock()
+        app.up_paths.get.return_value = ("sample rubrics", "sample feedback")
+        for key, value in (("up_course", "10"), ("up_auth", "token"), ("up_assign", "20"),
+                           ("up_grade", "grades.csv"), ("up_files_only", True)):
+            setattr(app, key, Mock(get=Mock(return_value=value)))
+        jobs = []
+        app._run = jobs.append
+        app._ask = Mock(return_value=False)
+        app._do_upload()
+        app.up_paths.get.side_effect = AssertionError("Tk list read in worker")
+        with patch("app.main.QuercusCourse") as course:
             jobs[0]()
-        self.assertEqual(operation.call_args.args, (Path('students.csv'),Path('input.pdf'),Path('out'),['id']))
+            course.return_value.prepare_upload.assert_called_once_with(
+                "20", "grades.csv", True, [Path("sample rubrics"), Path("sample feedback")]
+            )
 
 
 if __name__ == '__main__':
