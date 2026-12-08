@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def main() -> None:
-    entry = os.path.join(HERE, "app", "main.py")
+    entry = os.path.join(HERE, "run.py")
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm", "--clean",
@@ -37,8 +37,11 @@ def main() -> None:
         "--hidden-import", "core.pdf_extractor",
         "--hidden-import", "core.pdf_filler",
         "--hidden-import", "core.team_builder",
-        entry,
     ]
+    if sys.platform == "win32":
+        # OR-Tools preloads its Windows DLLs from ortools/.libs at runtime.
+        cmd.extend(["--collect-binaries", "ortools"])
+    cmd.append(entry)
     print("Running:", " ".join(cmd))
     subprocess.check_call(cmd)
     print("\nDone. Look for the executable in:", os.path.join(HERE, "dist"))

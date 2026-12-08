@@ -6,7 +6,9 @@ on:
       - .github/workflows/release.yml
   workflow_dispatch:
 
-concurrency: praxis-release-v0.1.0
+concurrency:
+  group: praxis-release-v0.1.0
+  cancel-in-progress: true
 
 env:
   RELEASE_TAG: v0.1.0
