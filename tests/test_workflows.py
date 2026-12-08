@@ -551,6 +551,25 @@ class TeamTests(TempTest):
         self.assertEqual(assignments.loc[['a', 'b', 'i', 'j'], 'team_label'].tolist(),
                          ['A%2DB-C-T01', 'A%2DB-C-T02', 'A-B%2DC-T01', 'A-B%2DC-T02'])
 
+    def test_current_label_takes_precedence_over_another_blocks_legacy_alias(self):
+        cfg = self.config()
+        cfg['block_cols'] = ['Block', 'Section']
+        pd.DataFrame({'id': list('abcdefgh'), 'Block': ['A-B'] * 4 + ['A%2DB'] * 4,
+                      'Section': ['C'] * 8}).to_excel(cfg['input_excel'], index=False)
+        path = self.csv({'type': ['force_team'], 'student_a': ['e'],
+                         'team_label': ['A%2DB-C-T01']}, 'exceptions.csv')
+        cfg['exceptions'] = {'enabled': True, 'csv_path': str(path)}
+        with self.assertRaisesRegex(ValueError, "does not target the student's block"):
+            team_builder.run(cfg, log=self.logs.append)
+        self.assertFalse(Path(cfg['output_excel']).exists())
+
+        self.csv({'type': ['force_team'] * 2, 'student_a': ['a', 'e'],
+                  'team_label': ['A%2DB-C-T01', 'A%252DB-C-T01']}, 'exceptions.csv')
+        team_builder.run(cfg, log=self.logs.append)
+        assignments = pd.read_excel(cfg['output_excel'], sheet_name='Assignments').set_index('id')
+        self.assertEqual(assignments.loc[['a', 'e'], 'team_label'].tolist(),
+                         ['A%2DB-C-T01', 'A%252DB-C-T01'])
+
 
 class GuiTests(TempTest):
     def app(self):

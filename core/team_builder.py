@@ -1176,6 +1176,14 @@ def run(cfg: Dict[str, Any], log=print, *, overwrite=False, confirm_overwrite=No
         if df[c].isna().any() or df[c].astype(str).str.strip().eq("").any():
             raise ValueError(f"Block column '{c}' contains blank values.")
 
+    blocks = df.groupby(block_cols, sort=True)
+    block_keys_by_label = {}
+    for block_key, _ in blocks:
+        label = make_block_label(block_key)
+        if label in block_keys_by_label:
+            raise ValueError(f"Distinct solver blocks share the label {label!r}. Use consistent types in block columns.")
+        block_keys_by_label[label] = block_key
+
     # Validate exceptions before starting any solver.
     df_ex = load_exceptions(cfg)
     if cfg.get("exceptions", {}).get("enabled", False):
@@ -1192,7 +1200,9 @@ def run(cfg: Dict[str, Any], log=print, *, overwrite=False, confirm_overwrite=No
         block_a = tuple(df.loc[a, c] for c in block_cols)
         if exception["type"] == "force_team":
             label = str(exception["team_label"])
-            if force_team_number(label, block_a) is None:
+            prefix = label.rpartition("-T")[0]
+            # A current label belongs to its block, even if it is also a legacy alias.
+            if block_keys_by_label.get(prefix, block_a) != block_a or force_team_number(label, block_a) is None:
                 raise ValueError(f"force_team label does not target the student's block: {label!r}")
         else:
             b = lookup[normalize_str(refs[1])]
@@ -1209,15 +1219,9 @@ def run(cfg: Dict[str, Any], log=print, *, overwrite=False, confirm_overwrite=No
     log("Soft objectives: " + ("normalized priorities (relative preferences, not guarantees)."
                               if cfg.get("normalize_objectives", False) else "legacy raw-score weights."))
     results = []
-    block_labels = set()
-    for block_key, df_block in df.groupby(block_cols, sort=True):
-        if not isinstance(block_key, tuple):
-            block_key = (block_key,)
+    for block_key, df_block in blocks:
         df_block = df_block.reset_index(drop=True)
         label = make_block_label(block_key)
-        if label in block_labels:
-            raise ValueError(f"Distinct solver blocks share the label {label!r}. Use consistent types in block columns.")
-        block_labels.add(label)
         log(f"Solving block {label}: {len(df_block)} students.")
         solved = solve_block(df_block, cfg, df_ex, block_key)
         results.append(solved)
