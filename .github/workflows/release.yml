@@ -1,0 +1,116 @@
+name: Package and publish v0.1.0
+on:
+  push:
+    branches: [master]
+    paths:
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+concurrency: praxis-release-v0.1.0
+
+env:
+  RELEASE_TAG: v0.1.0
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package and launch (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            platform: windows-x64
+          - runner: macos-15
+            platform: macos-arm64
+          - runner: ubuntu-24.04
+            platform: linux-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      ZIP_NAME: PraxisToolbox-v0.1.0-${{ matrix.platform }}.zip
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+          cache: pip
+      - name: Install Linux display tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth zip unzip
+      - run: python -m pip install -r requirements.txt pyinstaller==6.18.0
+      - run: python -m pip check
+      - name: Build portable application
+        run: python build.py
+      - name: Archive and launch on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release-assets
+          $archive = "release-assets/$env:ZIP_NAME"
+          python -m zipfile -c $archive dist/PraxisToolbox
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath $archive -DestinationPath smoke
+          python tests/smoke_packaged.py smoke/PraxisToolbox/PraxisToolbox.exe
+      - name: Archive and launch on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p release-assets smoke
+          ditto -c -k --sequesterRsrc --keepParent dist/PraxisToolbox.app "release-assets/$ZIP_NAME"
+          ditto -x -k "release-assets/$ZIP_NAME" smoke
+          python tests/smoke_packaged.py smoke/PraxisToolbox.app/Contents/MacOS/PraxisToolbox
+      - name: Archive and launch on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p release-assets smoke
+          (cd dist && zip -qry "../release-assets/$ZIP_NAME" PraxisToolbox)
+          unzip -q "release-assets/$ZIP_NAME" -d smoke
+          xvfb-run -a python tests/smoke_packaged.py smoke/PraxisToolbox/PraxisToolbox
+      - uses: actions/upload-artifact@v7
+        with:
+          name: praxis-${{ matrix.platform }}
+          path: release-assets/${{ env.ZIP_NAME }}
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish verified ZIPs
+    if: github.ref == 'refs/heads/master'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: praxis-*
+          path: release-assets
+          merge-multiple: true
+      - name: Create GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          files=()
+          for platform in windows-x64 macos-arm64 linux-x64; do
+            file="release-assets/PraxisToolbox-$RELEASE_TAG-$platform.zip"
+            test -s "$file"
+            files+=("$file")
+          done
+          gh release create "$RELEASE_TAG" "${files[@]}" \
+            --target "$GITHUB_SHA" --title "Praxis Toolbox $RELEASE_TAG" --notes-file - <<'NOTES'
+          Portable desktop builds with the MY 150 Seating Planner.
+
+          | Platform | Open after extracting the ZIP |
+          | --- | --- |
+          | Windows x64 | `PraxisToolbox/PraxisToolbox.exe` |
+          | macOS Apple silicon | `PraxisToolbox.app` |
+          | Linux x64 (built on Ubuntu 24.04) | `PraxisToolbox/PraxisToolbox` |
+
+          Keep the contents of each ZIP together. The macOS build has no Apple notarization, and the Windows build has no publisher signature. Each archive was extracted and its app launched on the corresponding GitHub-hosted runner; the Linux check used a virtual display.
+          NOTES

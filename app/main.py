@@ -991,7 +991,23 @@ def main():
         ttk.Style().theme_use("clam")
     except tk.TclError:
         pass
-    App(root)
+    app = App(root)
+    if len(sys.argv) == 3 and sys.argv[1] == "--smoke-test":
+        from core import seating_planner
+
+        room = seating_planner.load_room(seating_planner.DEFAULT_ROOM)
+        team = seating_planner.Team("Smoke test", 4)
+        (placement,) = seating_planner.assign(room, (team,), {})
+        if placement.main is None:
+            raise RuntimeError("The packaged seating planner could not assign a table.")
+        app.notebook.select(app.seating.frame)
+        root.after(250, root.quit)
+        root.mainloop()
+        if not app.seating.frame.winfo_viewable():
+            raise RuntimeError("The packaged Seating Planner window did not open.")
+        root.destroy()
+        Path(sys.argv[2]).write_text("Praxis Toolbox launched successfully\n", encoding="utf-8")
+        return
     root.mainloop()
 
 
